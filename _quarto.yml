@@ -29,7 +29,7 @@ website:
         href: https://github.com/jimbanks/claude-code
         aria-label: GitHub repository
   page-footer:
-    left: "Jim Banks · Spades Media"
+    left: "Jim Banks · [Spades Media](https://www.spadesmedia.com)"
     right:
       - icon: github
         href: https://github.com/jimbanks/claude-code
