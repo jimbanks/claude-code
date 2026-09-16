@@ -1,18 +1,49 @@
 project:
   type: website
+
 website:
   title: "Claude Code Notes"
+  site-url: "https://jimbanks.github.io/claude-code/"
+  description: "Notes, setups and a reading list on Claude Code for marketing work."
+  favicon: assets/favicon.svg
+  image: assets/social-card.png
+  open-graph: true
+  twitter-card:
+    card-style: summary_large_image
+  back-to-top-navigation: true
+  page-navigation: true
   navbar:
+    logo: assets/favicon.svg
+    title: "Claude Code Notes"
     left:
-      - href: index.md
-        text: Home
       - href: prompting-guide.md
         text: Prompting Guide
       - href: repo-structure.md
         text: Repo Structure
       - href: ai-marketing-skills.md
         text: AI Marketing Skills
+      - href: index.md#reading
+        text: Reading List
+    right:
+      - icon: github
+        href: https://github.com/jimbanks/claude-code
+        aria-label: GitHub repository
+  page-footer:
+    left: "Jim Banks · Spades Media"
+    right:
+      - icon: github
+        href: https://github.com/jimbanks/claude-code
+
 format:
   html:
-    theme: cosmo
+    theme:
+      light: [cosmo, assets/brand.scss]
+      dark: [cosmo, assets/brand.scss, assets/brand-dark.scss]
+    respect-user-color-scheme: true
+    include-in-header: assets/fonts.html
     toc: true
+    toc-title: "On this page"
+    code-copy: true
+    smooth-scroll: true
+    anchor-sections: true
+    date-format: "D MMMM YYYY"

@@ -1,5 +1,6 @@
 ---
 title: "AI Marketing Skills"
+date-modified: 2026-09-16
 description: "Eric Siu's open-source marketing skills for Claude Code."
 ---
 

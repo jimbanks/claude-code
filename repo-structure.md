@@ -1,5 +1,6 @@
 ---
 title: "A Git Repo for Claude Projects and Cowork"
+date-modified: 2026-09-16
 description: "How to structure one repo that holds system prompts, shared context and snippets across machines."
 ---
 

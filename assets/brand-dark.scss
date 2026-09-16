@@ -1,0 +1,19 @@
+/*-- scss:defaults --*/
+$body-bg: #0E0E10;
+$body-color: #E6E6EA;
+$primary: #7CFFB2;
+$link-color: #7CFFB2;
+$code-color: #7CFFB2;
+$toc-active-border: #7CFFB2;
+$code-block-bg: #16161A;
+
+/*-- scss:rules --*/
+:root {
+  --cc-card-bg: #16161A;
+  --cc-card-border: #2A2A30;
+  --cc-card-shadow: none;
+  --cc-accent-text: #7CFFB2;
+  --cc-card-title: #FFFFFF;
+}
+.cc-hero { border: 1px solid #2A2A30; }
+a.cc-card:hover { box-shadow: 0 12px 32px rgba(124, 255, 178, .10); }

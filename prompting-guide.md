@@ -1,5 +1,6 @@
 ---
 title: "Claude Prompting Guide"
+date-modified: 2026-09-16
 description: "General tips and worked examples for writing better prompts."
 ---
 
