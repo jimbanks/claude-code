@@ -25,6 +25,9 @@
   Query params:
     layer = all | back | front | plate | matte   (default all = demo with stand-in presenter)
     cx, cy, rx  ring centre and horizontal radius in px on a 1080x1920 frame
+    tilt        ring tilt in degrees (default -7)
+    icon        tile size in px (default 124)
+    hy          top of the header card in px (default 120; use ~1580 to sit it low)
     dur         effect length in seconds (default 6)
     header      1/0 show the Spades series header (default 1)
     title, num  header text (default "Orbit", "01")
@@ -40,8 +43,9 @@ const C = {
 };
 const CFG = {
   cx: num('cx', 540), cy: num('cy', 1000), rx: num('rx', 410),
-  tilt: -7 * Math.PI / 180,
-  icon: 124, period: 4.8, dur: num('dur', 6),
+  tilt: num('tilt', -7) * Math.PI / 180,
+  icon: num('icon', 124), period: 4.8, dur: num('dur', 6),
+  hy: num('hy', 120),
   header: Q.get('header') !== '0',
   title: Q.get('title') || 'Orbit', num: Q.get('num') || '01', total: 20,
 };
@@ -290,7 +294,7 @@ function drawHeader(g, tl, t) {
   g.save();
   g.globalAlpha = k;
   g.translate(0, (1 - k) * -50);
-  const x = 64, y = 120, w = W - 128, h = 268;
+  const x = 64, y = CFG.hy, w = W - 128, h = 268;
   g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 40; g.shadowOffsetY = 12;
   rr(g, x, y, w, h, 22); g.fillStyle = 'rgba(14,14,16,.86)'; g.fill();
   g.shadowColor = 'transparent';

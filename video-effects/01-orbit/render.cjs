@@ -17,6 +17,8 @@
     --cx --cy --rx   ring centre and width on a 1080x1920 frame. Aim cy at
              chin/neck height and rx at about 2.7x your head width.
 
+    --tilt --icon --hy   ring tilt (deg), tile size (px), header top (px)
+
   Other flags: --dur 6  --fps 30  --no-header  --no-sfx  --keep-frames
   Needs: node + playwright (chromium) + ffmpeg.
 */
@@ -40,7 +42,7 @@ const out = path.resolve(opt('out', video ? 'orbit-final.mp4' : 'orbit-demo.mp4'
 const html = path.join(__dirname, 'orbit.html');
 
 const params = new URLSearchParams({ render: '1', dur: String(dur) });
-for (const k of ['cx', 'cy', 'rx', 'title', 'num']) if (opt(k)) params.set(k, opt(k));
+for (const k of ['cx', 'cy', 'rx', 'tilt', 'icon', 'hy', 'title', 'num']) if (opt(k)) params.set(k, opt(k));
 if (flag('no-header')) params.set('header', '0');
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-'));
