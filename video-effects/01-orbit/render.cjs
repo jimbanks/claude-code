@@ -21,10 +21,14 @@
 
   Icons (any number, in orbit order; the mint 'spade' tile is the highlighted one):
     --icons spade,chart,heart,chat,mail
-    built-ins: spade play wave type cc cut plus chart heart chat mail target mic star bolt
+    built-ins: claude terminal code slash agents plug branch doc
+               spade play wave type cc cut plus chart heart chat mail target mic star bolt
     or mix in your own images (png / jpg / svg / webp), e.g. client or platform logos:
     --icons spade,logos/meta.png,chart,logos/tiktok.svg,heart
     Transparent logos look best; they sit on the dark tile.
+
+  --theme claude   Claude palette (orange ring, cream tiles, orange/blue/green accents)
+                   and Claude / Claude Code icons by default. Default theme: spades.
 
   --no-header removes the Spades card (eyebrow, number, title, progress bar).
 
@@ -51,7 +55,7 @@ const out = path.resolve(opt('out', video ? 'orbit-final.mp4' : 'orbit-demo.mp4'
 const html = path.join(__dirname, 'orbit.html');
 
 const params = new URLSearchParams({ render: '1', dur: String(dur) });
-for (const k of ['cx', 'cy', 'rx', 'tilt', 'icon', 'hy', 'title', 'num']) if (opt(k)) params.set(k, opt(k));
+for (const k of ['cx', 'cy', 'rx', 'tilt', 'icon', 'hy', 'title', 'num', 'theme']) if (opt(k)) params.set(k, opt(k));
 
 // --icons: built-in names pass straight through; image paths become img0, img1 ...
 const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.webp': 'image/webp' };

@@ -27,8 +27,10 @@
     cx, cy, rx  ring centre and horizontal radius in px on a 1080x1920 frame
     tilt        ring tilt in degrees (default -7)
     icon        tile size in px (default 124)
+    theme       spades (default) | claude  - ring and tile colours
     icons       comma list of tiles, e.g. icons=spade,chart,heart,chat,img0
-                built-ins: spade play wave type cc cut plus chart heart chat mail target mic star bolt
+                built-ins: claude terminal code slash agents plug branch doc
+                           spade play wave type cc cut plus chart heart chat mail target mic star bolt
                 img0, img1 ... = your own images, loaded with setImages([...]) (render.cjs does this)
     hy          top of the header card in px (default 120; use ~1580 to sit it low)
     dur         effect length in seconds (default 6)
@@ -54,9 +56,29 @@ const CFG = {
 };
 CFG.ry = CFG.rx * 0.29;
 const LAYER = Q.get('layer') || 'all';
-const BUILTIN = ['spade', 'play', 'wave', 'type', 'cc', 'cut', 'plus',
+
+// ring + tile colour themes. 'claude' uses Anthropic's Claude palette.
+const THEMES = {
+  spades: {
+    ring: '#7CFFB2', accents: ['#7CFFB2'], fg: '#FFFFFF', faint: '#2A2A30',
+    tileBg: '#16161A', tileBorder: '#2A2A30', topEdge: true, sheen: true,
+    heroBg: '#7CFFB2', heroFg: '#0E0E10', shadow: 'rgba(0,0,0,.55)',
+    icons: 'spade,play,wave,type,cc,cut,plus',
+  },
+  claude: {
+    ring: '#d97757', accents: ['#d97757', '#6a9bcc', '#788c5d'], fg: '#141413', faint: '#e8e6dc',
+    tileBg: '#faf9f5', tileBorder: '#e8e6dc', topEdge: false, sheen: false,
+    heroBg: '#d97757', heroFg: '#faf9f5', shadow: 'rgba(20,20,19,.38)',
+    icons: 'claude,terminal,code,agents,plug,branch,doc',
+  },
+};
+const T = THEMES[Q.get('theme')] || THEMES.spades;
+const rgba = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+const HERO = new Set(['spade', 'claude']);
+const BUILTIN = ['claude', 'terminal', 'code', 'slash', 'agents', 'plug', 'branch', 'doc',
+  'spade', 'play', 'wave', 'type', 'cc', 'cut', 'plus',
   'chart', 'heart', 'chat', 'mail', 'target', 'mic', 'star', 'bolt'];
-const ICONS = (Q.get('icons') || 'spade,play,wave,type,cc,cut,plus').split(',').map(x => x.trim()).filter(Boolean);
+const ICONS = (Q.get('icons') || T.icons).split(',').map(x => x.trim()).filter(Boolean);
 const IMAGES = {};   // 'img0' -> HTMLImageElement, filled by setImages()
 window.setImages = async urls => {
   await Promise.all(urls.map((u, i) => new Promise(res => {
@@ -161,17 +183,17 @@ function drawRing(g, part, tl, t) {
   for (const [s, e] of segs) {
     // soft glow band
     g.beginPath(); g.ellipse(CFG.cx, CFG.cy, CFG.rx, CFG.ry, CFG.tilt, s, e);
-    g.strokeStyle = 'rgba(124,255,178,.22)'; g.lineWidth = 14; g.shadowColor = C.mint; g.shadowBlur = 28;
+    g.strokeStyle = rgba(T.ring, .22); g.lineWidth = 14; g.shadowColor = T.ring; g.shadowBlur = 28;
     g.setLineDash([]); g.stroke();
     // dashed core
     g.shadowBlur = 10;
     g.beginPath(); g.ellipse(CFG.cx, CFG.cy, CFG.rx, CFG.ry, CFG.tilt, s, e);
-    g.strokeStyle = C.mint; g.lineWidth = 3.5; g.lineCap = 'round';
+    g.strokeStyle = T.ring; g.lineWidth = 3.5; g.lineCap = 'round';
     g.setLineDash([16, 14]); g.lineDashOffset = -t * 46; g.stroke();
     // thin outer echo ring
     g.shadowBlur = 0;
     g.beginPath(); g.ellipse(CFG.cx, CFG.cy, CFG.rx + 34, CFG.ry + 10, CFG.tilt, s, e);
-    g.strokeStyle = 'rgba(124,255,178,.28)'; g.lineWidth = 1.5; g.setLineDash([]); g.stroke();
+    g.strokeStyle = rgba(T.ring, .28); g.lineWidth = 1.5; g.setLineDash([]); g.stroke();
   }
   g.restore();
 }
@@ -185,7 +207,7 @@ function drawParticles(g, part, tl, t) {
     if ((part === 'front') !== isFront) continue;
     const p = ringPoint(th, 34 * ((i % 3) / 2));
     g.globalAlpha = vis * (0.25 + 0.6 * p.depth);
-    g.fillStyle = C.mint; g.shadowColor = C.mint; g.shadowBlur = 12;
+    g.fillStyle = T.ring; g.shadowColor = T.ring; g.shadowBlur = 12;
     g.beginPath(); g.arc(p.x, p.y, 2.2 + 2.4 * p.depth, 0, Math.PI * 2); g.fill();
   }
   g.restore();
@@ -193,12 +215,74 @@ function drawParticles(g, part, tl, t) {
 
 // ---------- icon tiles ----------
 function rr(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
-function glyph(g, kind, s, t) {
+function glyph(g, kind, s, t, ACC, hero) {
+  const FG = hero ? T.heroFg : T.fg;
   g.lineCap = 'round'; g.lineJoin = 'round';
   switch (kind) {
+    case 'claude': {
+      // starburst in the spirit of the Claude mark (drawn, not the official logo)
+      const col = hero ? T.heroFg : ACC;
+      g.strokeStyle = col; g.lineWidth = s * 0.072;
+      for (let i = 0; i < 12; i++) {
+        const a = i * Math.PI / 6 + 0.12, L = s * (i % 2 ? 0.24 : 0.31) * (1 + 0.07 * Math.sin(i * 2.3));
+        g.beginPath(); g.moveTo(Math.cos(a) * s * 0.03, Math.sin(a) * s * 0.03); g.lineTo(Math.cos(a) * L, Math.sin(a) * L); g.stroke();
+      }
+      break;
+    }
+    case 'terminal':
+      g.lineWidth = s * 0.065;
+      g.strokeStyle = ACC; g.beginPath(); g.moveTo(-0.22 * s, -0.13 * s); g.lineTo(-0.07 * s, 0); g.lineTo(-0.22 * s, 0.13 * s); g.stroke();
+      g.strokeStyle = FG; g.beginPath(); g.moveTo(0.01 * s, 0.14 * s); g.lineTo(0.22 * s, 0.14 * s); g.stroke();
+      break;
+    case 'code':
+      g.lineWidth = s * 0.06;
+      g.strokeStyle = ACC;
+      g.beginPath(); g.moveTo(-0.1 * s, -0.15 * s); g.lineTo(-0.25 * s, 0); g.lineTo(-0.1 * s, 0.15 * s); g.stroke();
+      g.beginPath(); g.moveTo(0.1 * s, -0.15 * s); g.lineTo(0.25 * s, 0); g.lineTo(0.1 * s, 0.15 * s); g.stroke();
+      g.strokeStyle = FG; g.beginPath(); g.moveTo(0.05 * s, -0.19 * s); g.lineTo(-0.05 * s, 0.19 * s); g.stroke();
+      break;
+    case 'slash':
+      g.strokeStyle = FG; g.lineWidth = s * 0.04;
+      rr(g, -0.21 * s, -0.21 * s, 0.42 * s, 0.42 * s, 0.09 * s); g.stroke();
+      g.strokeStyle = ACC; g.lineWidth = s * 0.07;
+      g.beginPath(); g.moveTo(0.07 * s, -0.12 * s); g.lineTo(-0.07 * s, 0.12 * s); g.stroke();
+      break;
+    case 'agents': {
+      const pts = [-Math.PI / 2, Math.PI / 6, 5 * Math.PI / 6].map(a => [Math.cos(a) * 0.22 * s, Math.sin(a) * 0.22 * s]);
+      g.strokeStyle = FG; g.lineWidth = s * 0.035;
+      pts.forEach(([x, y]) => { g.beginPath(); g.moveTo(0, 0); g.lineTo(x * 0.62, y * 0.62); g.stroke(); });
+      pts.forEach(([x, y]) => { g.beginPath(); g.arc(x, y, 0.062 * s, 0, Math.PI * 2); g.stroke(); });
+      g.fillStyle = ACC; g.beginPath(); g.arc(0, 0, 0.085 * s, 0, Math.PI * 2); g.fill();
+      break;
+    }
+    case 'plug':
+      g.strokeStyle = FG; g.lineWidth = s * 0.05;
+      g.beginPath(); g.moveTo(-0.07 * s, -0.25 * s); g.lineTo(-0.07 * s, -0.13 * s); g.moveTo(0.07 * s, -0.25 * s); g.lineTo(0.07 * s, -0.13 * s); g.stroke();
+      g.fillStyle = FG; rr(g, -0.15 * s, -0.13 * s, 0.3 * s, 0.17 * s, 0.05 * s); g.fill();
+      g.beginPath(); g.moveTo(-0.08 * s, 0.03 * s); g.lineTo(0.08 * s, 0.03 * s); g.lineTo(0.04 * s, 0.11 * s); g.lineTo(-0.04 * s, 0.11 * s); g.closePath(); g.fill();
+      g.strokeStyle = ACC; g.lineWidth = s * 0.05;
+      g.beginPath(); g.moveTo(0, 0.11 * s); g.quadraticCurveTo(0, 0.25 * s, 0.18 * s, 0.25 * s); g.stroke();
+      break;
+    case 'branch':
+      g.strokeStyle = FG; g.lineWidth = s * 0.045;
+      g.beginPath(); g.moveTo(-0.12 * s, -0.14 * s); g.lineTo(-0.12 * s, 0.14 * s); g.stroke();
+      g.beginPath(); g.arc(-0.12 * s, -0.2 * s, 0.058 * s, 0, Math.PI * 2); g.stroke();
+      g.beginPath(); g.arc(-0.12 * s, 0.2 * s, 0.058 * s, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = ACC;
+      g.beginPath(); g.moveTo(0.13 * s, -0.04 * s); g.quadraticCurveTo(0.13 * s, 0.1 * s, -0.1 * s, 0.1 * s); g.stroke();
+      g.beginPath(); g.arc(0.13 * s, -0.1 * s, 0.058 * s, 0, Math.PI * 2); g.stroke();
+      break;
+    case 'doc':
+      g.strokeStyle = FG; g.lineWidth = s * 0.042;
+      g.beginPath(); g.moveTo(-0.17 * s, -0.25 * s); g.lineTo(0.06 * s, -0.25 * s); g.lineTo(0.17 * s, -0.14 * s);
+      g.lineTo(0.17 * s, 0.25 * s); g.lineTo(-0.17 * s, 0.25 * s); g.closePath(); g.stroke();
+      g.beginPath(); g.moveTo(0.06 * s, -0.25 * s); g.lineTo(0.06 * s, -0.14 * s); g.lineTo(0.17 * s, -0.14 * s); g.stroke();
+      g.strokeStyle = ACC;
+      [[-0.03, 0.09], [0.06, 0.09], [0.15, 0.02]].forEach(([y, x2]) => { g.beginPath(); g.moveTo(-0.09 * s, y * s); g.lineTo(x2 * s, y * s); g.stroke(); });
+      break;
     case 'spade': {
       const k = s;
-      g.fillStyle = C.ink;
+      g.fillStyle = T.heroFg;
       g.beginPath();
       g.moveTo(0, -0.31 * k);
       g.bezierCurveTo(0.10 * k, -0.18 * k, 0.31 * k, -0.07 * k, 0.29 * k, 0.07 * k);
@@ -212,13 +296,13 @@ function glyph(g, kind, s, t) {
       break;
     }
     case 'play':
-      g.fillStyle = C.mint; g.strokeStyle = C.mint; g.lineWidth = s * 0.06;
+      g.fillStyle = ACC; g.strokeStyle = ACC; g.lineWidth = s * 0.06;
       g.beginPath(); g.moveTo(-0.11 * s, -0.17 * s); g.lineTo(0.19 * s, 0); g.lineTo(-0.11 * s, 0.17 * s); g.closePath();
       g.fill(); g.stroke();
       break;
     case 'wave': {
       const hs = [0.16, 0.32, 0.46, 0.28, 0.18];
-      g.fillStyle = C.mint;
+      g.fillStyle = ACC;
       hs.forEach((h, i) => {
         const hh = h * s * (0.75 + 0.25 * Math.sin(t * 9 + i * 1.3));
         rr(g, (-0.24 + i * 0.11) * s - 0.03 * s, -hh / 2, 0.06 * s, hh, 0.03 * s); g.fill();
@@ -226,71 +310,71 @@ function glyph(g, kind, s, t) {
       break;
     }
     case 'type':
-      g.fillStyle = C.white; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = FG; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.font = `800 ${Math.round(s * 0.40)}px Inter, system-ui, sans-serif`;
       g.fillText('Aa', 0, s * 0.02);
-      g.fillStyle = C.mint; rr(g, -0.2 * s, 0.2 * s, 0.4 * s, 0.045 * s, 0.02 * s); g.fill();
+      g.fillStyle = ACC; rr(g, -0.2 * s, 0.2 * s, 0.4 * s, 0.045 * s, 0.02 * s); g.fill();
       break;
     case 'cc':
-      g.strokeStyle = C.mint; g.lineWidth = s * 0.04;
+      g.strokeStyle = ACC; g.lineWidth = s * 0.04;
       rr(g, -0.27 * s, -0.19 * s, 0.54 * s, 0.38 * s, 0.08 * s); g.stroke();
-      g.fillStyle = C.white; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = FG; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.font = `800 ${Math.round(s * 0.24)}px Inter, system-ui, sans-serif`;
       g.fillText('CC', 0, s * 0.012);
       break;
     case 'cut':
-      g.strokeStyle = C.white; g.lineWidth = s * 0.045;
+      g.strokeStyle = FG; g.lineWidth = s * 0.045;
       g.beginPath(); g.moveTo(-0.11 * s, 0.07 * s); g.lineTo(0.13 * s, -0.24 * s); g.stroke();
       g.beginPath(); g.moveTo(0.11 * s, 0.07 * s); g.lineTo(-0.13 * s, -0.24 * s); g.stroke();
-      g.strokeStyle = C.mint;
+      g.strokeStyle = ACC;
       g.beginPath(); g.arc(-0.13 * s, 0.15 * s, 0.075 * s, 0, Math.PI * 2); g.stroke();
       g.beginPath(); g.arc(0.13 * s, 0.15 * s, 0.075 * s, 0, Math.PI * 2); g.stroke();
       break;
     case 'plus':
-      g.strokeStyle = C.mint; g.lineWidth = s * 0.07;
+      g.strokeStyle = ACC; g.lineWidth = s * 0.07;
       g.beginPath(); g.moveTo(-0.17 * s, 0); g.lineTo(0.17 * s, 0); g.moveTo(0, -0.17 * s); g.lineTo(0, 0.17 * s); g.stroke();
       break;
     case 'chart':
-      g.strokeStyle = C.line; g.lineWidth = s * 0.03;
+      g.strokeStyle = T.faint; g.lineWidth = s * 0.03;
       g.beginPath(); g.moveTo(-0.25 * s, 0.22 * s); g.lineTo(0.25 * s, 0.22 * s); g.stroke();
-      g.strokeStyle = C.mint; g.lineWidth = s * 0.06;
+      g.strokeStyle = ACC; g.lineWidth = s * 0.06;
       g.beginPath(); g.moveTo(-0.24 * s, 0.13 * s); g.lineTo(-0.08 * s, -0.01 * s); g.lineTo(0.04 * s, 0.07 * s); g.lineTo(0.23 * s, -0.15 * s); g.stroke();
       g.beginPath(); g.moveTo(0.1 * s, -0.16 * s); g.lineTo(0.24 * s, -0.16 * s); g.lineTo(0.24 * s, -0.02 * s); g.stroke();
       break;
     case 'heart':
-      g.fillStyle = C.mint;
+      g.fillStyle = ACC;
       g.beginPath(); g.moveTo(0, 0.21 * s);
       g.bezierCurveTo(-0.34 * s, -0.02 * s, -0.22 * s, -0.3 * s, 0, -0.1 * s);
       g.bezierCurveTo(0.22 * s, -0.3 * s, 0.34 * s, -0.02 * s, 0, 0.21 * s); g.fill();
       break;
     case 'chat':
-      g.strokeStyle = C.white; g.lineWidth = s * 0.045;
+      g.strokeStyle = FG; g.lineWidth = s * 0.045;
       g.beginPath(); g.roundRect(-0.25 * s, -0.2 * s, 0.5 * s, 0.32 * s, 0.09 * s);
       g.moveTo(-0.12 * s, 0.12 * s); g.lineTo(-0.17 * s, 0.24 * s); g.lineTo(0.0 * s, 0.12 * s); g.stroke();
-      g.fillStyle = C.mint;
+      g.fillStyle = ACC;
       [-0.11, 0, 0.11].forEach(dx => { g.beginPath(); g.arc(dx * s, -0.04 * s, 0.035 * s, 0, Math.PI * 2); g.fill(); });
       break;
     case 'mail':
-      g.strokeStyle = C.white; g.lineWidth = s * 0.045;
+      g.strokeStyle = FG; g.lineWidth = s * 0.045;
       g.beginPath(); g.roundRect(-0.26 * s, -0.18 * s, 0.52 * s, 0.36 * s, 0.05 * s); g.stroke();
-      g.strokeStyle = C.mint;
+      g.strokeStyle = ACC;
       g.beginPath(); g.moveTo(-0.22 * s, -0.12 * s); g.lineTo(0, 0.04 * s); g.lineTo(0.22 * s, -0.12 * s); g.stroke();
       break;
     case 'target':
       g.lineWidth = s * 0.045;
-      g.strokeStyle = C.mint; g.beginPath(); g.arc(0, 0, 0.23 * s, 0, Math.PI * 2); g.stroke();
-      g.strokeStyle = C.white; g.beginPath(); g.arc(0, 0, 0.14 * s, 0, Math.PI * 2); g.stroke();
-      g.fillStyle = C.mint; g.beginPath(); g.arc(0, 0, 0.055 * s, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = ACC; g.beginPath(); g.arc(0, 0, 0.23 * s, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = FG; g.beginPath(); g.arc(0, 0, 0.14 * s, 0, Math.PI * 2); g.stroke();
+      g.fillStyle = ACC; g.beginPath(); g.arc(0, 0, 0.055 * s, 0, Math.PI * 2); g.fill();
       break;
     case 'mic':
-      g.strokeStyle = C.white; g.lineWidth = s * 0.045;
+      g.strokeStyle = FG; g.lineWidth = s * 0.045;
       g.beginPath(); g.roundRect(-0.08 * s, -0.26 * s, 0.16 * s, 0.3 * s, 0.08 * s); g.stroke();
-      g.strokeStyle = C.mint;
+      g.strokeStyle = ACC;
       g.beginPath(); g.arc(0, -0.04 * s, 0.17 * s, 0.15, Math.PI - 0.15); g.stroke();
       g.beginPath(); g.moveTo(0, 0.13 * s); g.lineTo(0, 0.24 * s); g.moveTo(-0.09 * s, 0.24 * s); g.lineTo(0.09 * s, 0.24 * s); g.stroke();
       break;
     case 'star': {
-      g.fillStyle = C.mint; g.beginPath();
+      g.fillStyle = ACC; g.beginPath();
       for (let i = 0; i < 10; i++) {
         const r = (i % 2 ? 0.11 : 0.26) * s, a = -Math.PI / 2 + i * Math.PI / 5;
         i ? g.lineTo(r * Math.cos(a), r * Math.sin(a) + 0.02 * s) : g.moveTo(r * Math.cos(a), r * Math.sin(a) + 0.02 * s);
@@ -299,7 +383,7 @@ function glyph(g, kind, s, t) {
       break;
     }
     case 'bolt':
-      g.fillStyle = C.mint; g.beginPath();
+      g.fillStyle = ACC; g.beginPath();
       g.moveTo(0.05 * s, -0.27 * s); g.lineTo(-0.16 * s, 0.04 * s); g.lineTo(-0.01 * s, 0.04 * s);
       g.lineTo(-0.05 * s, 0.27 * s); g.lineTo(0.16 * s, -0.06 * s); g.lineTo(0.01 * s, -0.06 * s); g.closePath(); g.fill();
       break;
@@ -313,30 +397,31 @@ function glyph(g, kind, s, t) {
     }
   }
 }
-function drawTile(g, kind, x, y, scale, alpha, rot, depth, t) {
+function drawTile(g, kind, x, y, scale, alpha, rot, depth, t, acc = T.accents[0]) {
   const s = CFG.icon;
   g.save();
   g.translate(x, y); g.rotate(rot); g.scale(scale, scale);
   g.globalAlpha = alpha;
   if (depth < 0.5) g.filter = `blur(${((0.5 - depth) * 3.2).toFixed(2)}px)`;
-  const hero = kind === 'spade';
+  const hero = HERO.has(kind);
   // shadow
-  g.shadowColor = hero ? 'rgba(124,255,178,.55)' : 'rgba(0,0,0,.55)';
+  g.shadowColor = hero ? rgba(T.heroBg, .55) : T.shadow;
   g.shadowBlur = hero ? 36 : 26; g.shadowOffsetY = hero ? 0 : 10;
   rr(g, -s / 2, -s / 2, s, s, s * 0.24);
-  g.fillStyle = hero ? C.mint : C.ink2; g.fill();
+  g.fillStyle = hero ? T.heroBg : T.tileBg; g.fill();
   g.shadowColor = 'transparent'; g.shadowBlur = 0; g.shadowOffsetY = 0;
   if (!hero) {
-    g.strokeStyle = C.line; g.lineWidth = 2; g.stroke();
-    // mint top edge, like the site's cards
+    g.strokeStyle = T.tileBorder; g.lineWidth = 2; g.stroke();
     g.save(); rr(g, -s / 2, -s / 2, s, s, s * 0.24); g.clip();
-    g.fillStyle = C.mint; g.fillRect(-s / 2, -s / 2, s, 5);
-    const hl = g.createLinearGradient(0, -s / 2, 0, 0);
-    hl.addColorStop(0, 'rgba(255,255,255,.07)'); hl.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = hl; g.fillRect(-s / 2, -s / 2, s, s / 2);
+    if (T.topEdge) { g.fillStyle = acc; g.fillRect(-s / 2, -s / 2, s, 5); }   // accent top edge, like the site's cards
+    if (T.sheen) {
+      const hl = g.createLinearGradient(0, -s / 2, 0, 0);
+      hl.addColorStop(0, 'rgba(255,255,255,.07)'); hl.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = hl; g.fillRect(-s / 2, -s / 2, s, s / 2);
+    }
     g.restore();
   }
-  glyph(g, kind, s, t);
+  glyph(g, kind, s, t, acc, hero);
   g.restore();
 }
 function drawIcons(g, part, tl, t) {
@@ -347,7 +432,7 @@ function drawIcons(g, part, tl, t) {
     const pin = outBack(clamp((t - 0.22 - i * 0.07) / 0.42));
     const pout = inBack(clamp((t - (D - 0.8) - i * 0.04) / 0.4));
     const pop = Math.max(0, pin) * Math.max(0, 1 - pout);
-    return { kind, th, p, pop, front: Math.sin(th) > 0 };
+    return { kind, th, p, pop, front: Math.sin(th) > 0, acc: T.accents[i % T.accents.length] };
   }).filter(o => o.front === (part === 'front') && o.pop > 0.001)
     .sort((a, b) => a.p.depth - b.p.depth);
   for (const o of items) {
@@ -355,7 +440,7 @@ function drawIcons(g, part, tl, t) {
     const scale = (0.68 + 0.42 * d) * o.pop;
     const alpha = clamp((0.45 + 0.55 * d) * Math.min(1, o.pop * 1.5));
     const rot = -0.14 * Math.cos(o.th) + CFG.tilt * 0.5;
-    drawTile(g, o.kind, o.p.x, o.p.y, scale, alpha, rot, d, t);
+    drawTile(g, o.kind, o.p.x, o.p.y, scale, alpha, rot, d, t, o.acc);
   }
 }
 
@@ -421,7 +506,7 @@ function renderAt(t, layer = LAYER) {
   }
 }
 window.renderAt = renderAt;
-window.drawTile = drawTile; window.BUILTIN = BUILTIN;
+window.drawTile = drawTile; window.BUILTIN = BUILTIN; window.T = T;
 window.CFG = CFG;
 window.ready = (document.fonts ? Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 2500))]) : Promise.resolve())
   .then(() => Promise.all(['500 26px "JetBrains Mono"', '800 40px Inter', '600 25px Inter'].map(f => document.fonts.load(f).catch(() => {}))));
