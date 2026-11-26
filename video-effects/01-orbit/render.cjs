@@ -19,6 +19,15 @@
 
     --tilt --icon --hy   ring tilt (deg), tile size (px), header top (px)
 
+  Icons (any number, in orbit order; the mint 'spade' tile is the highlighted one):
+    --icons spade,chart,heart,chat,mail
+    built-ins: spade play wave type cc cut plus chart heart chat mail target mic star bolt
+    or mix in your own images (png / jpg / svg / webp), e.g. client or platform logos:
+    --icons spade,logos/meta.png,chart,logos/tiktok.svg,heart
+    Transparent logos look best; they sit on the dark tile.
+
+  --no-header removes the Spades card (eyebrow, number, title, progress bar).
+
   Other flags: --dur 6  --fps 30  --no-header  --no-sfx  --keep-frames
   Needs: node + playwright (chromium) + ffmpeg.
 */
@@ -43,6 +52,20 @@ const html = path.join(__dirname, 'orbit.html');
 
 const params = new URLSearchParams({ render: '1', dur: String(dur) });
 for (const k of ['cx', 'cy', 'rx', 'tilt', 'icon', 'hy', 'title', 'num']) if (opt(k)) params.set(k, opt(k));
+
+// --icons: built-in names pass straight through; image paths become img0, img1 ...
+const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.webp': 'image/webp' };
+const imageData = [];
+if (opt('icons')) {
+  const names = opt('icons').split(',').map(s => s.trim()).filter(Boolean).map(entry => {
+    const ext = path.extname(entry).toLowerCase();
+    if (!MIME[ext]) return entry;
+    if (!fs.existsSync(entry)) { console.error(`icon image not found: ${entry}`); process.exit(1); }
+    imageData.push(`data:${MIME[ext]};base64,${fs.readFileSync(entry).toString('base64')}`);
+    return `img${imageData.length - 1}`;
+  });
+  params.set('icons', names.join(','));
+}
 if (flag('no-header')) params.set('header', '0');
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-'));
@@ -78,6 +101,7 @@ function sfxArgs() {
   page.on('pageerror', e => console.error('page error:', e.message));
   await page.goto(`file://${html}?${params}`);
   await page.evaluate(() => window.ready);
+  if (imageData.length) await page.evaluate(urls => window.setImages(urls), imageData);
 
   const sfx = !flag('no-sfx');
   const enc = ['-c:v', 'libx264', '-preset', 'slow', '-crf', '17', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];

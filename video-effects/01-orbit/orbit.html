@@ -27,6 +27,9 @@
     cx, cy, rx  ring centre and horizontal radius in px on a 1080x1920 frame
     tilt        ring tilt in degrees (default -7)
     icon        tile size in px (default 124)
+    icons       comma list of tiles, e.g. icons=spade,chart,heart,chat,img0
+                built-ins: spade play wave type cc cut plus chart heart chat mail target mic star bolt
+                img0, img1 ... = your own images, loaded with setImages([...]) (render.cjs does this)
     hy          top of the header card in px (default 120; use ~1580 to sit it low)
     dur         effect length in seconds (default 6)
     header      1/0 show the Spades series header (default 1)
@@ -51,7 +54,15 @@ const CFG = {
 };
 CFG.ry = CFG.rx * 0.29;
 const LAYER = Q.get('layer') || 'all';
-const ICONS = ['spade', 'play', 'wave', 'type', 'cc', 'cut', 'plus'];
+const BUILTIN = ['spade', 'play', 'wave', 'type', 'cc', 'cut', 'plus',
+  'chart', 'heart', 'chat', 'mail', 'target', 'mic', 'star', 'bolt'];
+const ICONS = (Q.get('icons') || 'spade,play,wave,type,cc,cut,plus').split(',').map(x => x.trim()).filter(Boolean);
+const IMAGES = {};   // 'img0' -> HTMLImageElement, filled by setImages()
+window.setImages = async urls => {
+  await Promise.all(urls.map((u, i) => new Promise(res => {
+    const im = new Image(); im.onload = () => { IMAGES['img' + i] = im; res(); }; im.onerror = res; im.src = u;
+  })));
+};
 
 const cv = document.getElementById('c');
 const ctx = cv.getContext('2d');
@@ -239,6 +250,67 @@ function glyph(g, kind, s, t) {
       g.strokeStyle = C.mint; g.lineWidth = s * 0.07;
       g.beginPath(); g.moveTo(-0.17 * s, 0); g.lineTo(0.17 * s, 0); g.moveTo(0, -0.17 * s); g.lineTo(0, 0.17 * s); g.stroke();
       break;
+    case 'chart':
+      g.strokeStyle = C.line; g.lineWidth = s * 0.03;
+      g.beginPath(); g.moveTo(-0.25 * s, 0.22 * s); g.lineTo(0.25 * s, 0.22 * s); g.stroke();
+      g.strokeStyle = C.mint; g.lineWidth = s * 0.06;
+      g.beginPath(); g.moveTo(-0.24 * s, 0.13 * s); g.lineTo(-0.08 * s, -0.01 * s); g.lineTo(0.04 * s, 0.07 * s); g.lineTo(0.23 * s, -0.15 * s); g.stroke();
+      g.beginPath(); g.moveTo(0.1 * s, -0.16 * s); g.lineTo(0.24 * s, -0.16 * s); g.lineTo(0.24 * s, -0.02 * s); g.stroke();
+      break;
+    case 'heart':
+      g.fillStyle = C.mint;
+      g.beginPath(); g.moveTo(0, 0.21 * s);
+      g.bezierCurveTo(-0.34 * s, -0.02 * s, -0.22 * s, -0.3 * s, 0, -0.1 * s);
+      g.bezierCurveTo(0.22 * s, -0.3 * s, 0.34 * s, -0.02 * s, 0, 0.21 * s); g.fill();
+      break;
+    case 'chat':
+      g.strokeStyle = C.white; g.lineWidth = s * 0.045;
+      g.beginPath(); g.roundRect(-0.25 * s, -0.2 * s, 0.5 * s, 0.32 * s, 0.09 * s);
+      g.moveTo(-0.12 * s, 0.12 * s); g.lineTo(-0.17 * s, 0.24 * s); g.lineTo(0.0 * s, 0.12 * s); g.stroke();
+      g.fillStyle = C.mint;
+      [-0.11, 0, 0.11].forEach(dx => { g.beginPath(); g.arc(dx * s, -0.04 * s, 0.035 * s, 0, Math.PI * 2); g.fill(); });
+      break;
+    case 'mail':
+      g.strokeStyle = C.white; g.lineWidth = s * 0.045;
+      g.beginPath(); g.roundRect(-0.26 * s, -0.18 * s, 0.52 * s, 0.36 * s, 0.05 * s); g.stroke();
+      g.strokeStyle = C.mint;
+      g.beginPath(); g.moveTo(-0.22 * s, -0.12 * s); g.lineTo(0, 0.04 * s); g.lineTo(0.22 * s, -0.12 * s); g.stroke();
+      break;
+    case 'target':
+      g.lineWidth = s * 0.045;
+      g.strokeStyle = C.mint; g.beginPath(); g.arc(0, 0, 0.23 * s, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = C.white; g.beginPath(); g.arc(0, 0, 0.14 * s, 0, Math.PI * 2); g.stroke();
+      g.fillStyle = C.mint; g.beginPath(); g.arc(0, 0, 0.055 * s, 0, Math.PI * 2); g.fill();
+      break;
+    case 'mic':
+      g.strokeStyle = C.white; g.lineWidth = s * 0.045;
+      g.beginPath(); g.roundRect(-0.08 * s, -0.26 * s, 0.16 * s, 0.3 * s, 0.08 * s); g.stroke();
+      g.strokeStyle = C.mint;
+      g.beginPath(); g.arc(0, -0.04 * s, 0.17 * s, 0.15, Math.PI - 0.15); g.stroke();
+      g.beginPath(); g.moveTo(0, 0.13 * s); g.lineTo(0, 0.24 * s); g.moveTo(-0.09 * s, 0.24 * s); g.lineTo(0.09 * s, 0.24 * s); g.stroke();
+      break;
+    case 'star': {
+      g.fillStyle = C.mint; g.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const r = (i % 2 ? 0.11 : 0.26) * s, a = -Math.PI / 2 + i * Math.PI / 5;
+        i ? g.lineTo(r * Math.cos(a), r * Math.sin(a) + 0.02 * s) : g.moveTo(r * Math.cos(a), r * Math.sin(a) + 0.02 * s);
+      }
+      g.closePath(); g.fill();
+      break;
+    }
+    case 'bolt':
+      g.fillStyle = C.mint; g.beginPath();
+      g.moveTo(0.05 * s, -0.27 * s); g.lineTo(-0.16 * s, 0.04 * s); g.lineTo(-0.01 * s, 0.04 * s);
+      g.lineTo(-0.05 * s, 0.27 * s); g.lineTo(0.16 * s, -0.06 * s); g.lineTo(0.01 * s, -0.06 * s); g.closePath(); g.fill();
+      break;
+    default: {
+      const im = IMAGES[kind];
+      if (!im) break;
+      // contain-fit the image inside the tile with padding
+      const box = s * 0.62, k = Math.min(box / im.naturalWidth, box / im.naturalHeight);
+      const w = im.naturalWidth * k, h = im.naturalHeight * k;
+      g.drawImage(im, -w / 2, -h / 2, w, h);
+    }
   }
 }
 function drawTile(g, kind, x, y, scale, alpha, rot, depth, t) {
@@ -349,6 +421,7 @@ function renderAt(t, layer = LAYER) {
   }
 }
 window.renderAt = renderAt;
+window.drawTile = drawTile; window.BUILTIN = BUILTIN;
 window.CFG = CFG;
 window.ready = (document.fonts ? Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 2500))]) : Promise.resolve())
   .then(() => Promise.all(['500 26px "JetBrains Mono"', '800 40px Inter', '600 25px Inter'].map(f => document.fonts.load(f).catch(() => {}))));
