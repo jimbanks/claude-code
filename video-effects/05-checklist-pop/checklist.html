@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checklist Pop · Spades Media</title>
+<style>
+  @font-face { font-family: Poppins; font-weight: 600; src: url(../fonts/poppins-latin-600-normal.woff2) format('woff2'); }
+  html, body { margin: 0; background: #141413; }
+  body { display: grid; place-items: center; min-height: 100vh; }
+  canvas { display: block; height: 96vh; width: auto; max-width: 100vw; border-radius: 18px; }
+  body.render canvas { height: auto; width: auto; border-radius: 0; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script>
+/*
+  Effect 05 · Checklist Pop
+  Rounded pill badges pop in around the speaker one after another with an
+  overshoot bounce. Each one's check circle fills and the tick draws on, with a
+  little ring burst. They float gently, then pop back out at the end.
+
+  Query params:
+    items   pill labels separated by |                     (default "Script|Edit|Captions|Ship it")
+    pos     pill centres as x,y separated by ;              (default suits a head-and-shoulders close-up)
+    at      first pop time (default 0.6)    gap   seconds between pops (default 0.62)
+    theme   claude (default) | spades
+    dur     length in seconds (default 6.1)
+    render  1 = driven frame by frame by render.cjs
+*/
+const Q = new URLSearchParams(location.search);
+const num = (k, d) => (Q.has(k) ? parseFloat(Q.get(k)) : d);
+const W = 1080, H = 1920;
+const D = num('dur', 6.1);
+const ITEMS = (Q.get('items') || 'Script|Edit|Captions|Ship it').split('|').filter(Boolean);
+const POS = (Q.get('pos') || '265,170;860,330;290,1330;790,1490').split(';').map(p => p.split(',').map(Number));
+const AT = num('at', 0.6), GAP = num('gap', 0.62);
+
+const THEMES = {
+  claude: { pill: '#faf9f5', edge: '#e8e6dc', ink: '#141413', check: '#d97757', tick: '#faf9f5', burst: ['#d97757', '#6a9bcc', '#788c5d'] },
+  spades: { pill: '#F2F2F4', edge: '#D8D8DE', ink: '#0E0E10', check: '#0A7D4A', tick: '#F2F2F4', burst: ['#7CFFB2', '#0A7D4A'] },
+};
+const T = THEMES[Q.get('theme')] || THEMES.claude;
+
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const RENDER = Q.get('render') === '1';
+if (RENDER) document.body.classList.add('render');
+
+let BG = null;
+const load = url => new Promise(res => { if (!url) return res(null); const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = url; });
+window.setFrames = async bg => { BG = await load(bg); };
+
+// ---------- helpers ----------
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const seg = (t, a, d) => clamp((t - a) / d);
+const outCubic = x => 1 - Math.pow(1 - x, 3);
+const inBack = x => { const c1 = 1.7, c3 = c1 + 1; return c3 * x * x * x - c1 * x * x; };
+// springy overshoot: settles at 1 with a couple of wobbles
+const spring = x => (x >= 1 ? 1 : 1 - Math.exp(-6.5 * x) * Math.cos(x * 13));
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+function drawStandIn() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#5d7b78'); g.addColorStop(1, '#3d5452');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#d8a48f';
+  ctx.beginPath(); ctx.ellipse(490, 660, 320, 420, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1f2a3d';
+  ctx.beginPath(); ctx.moveTo(0, 1250); ctx.quadraticCurveTo(490, 1050, 1080, 1220); ctx.lineTo(1080, 1920); ctx.lineTo(0, 1920); ctx.fill();
+}
+
+const PH = 104, FONT = '600 48px Poppins';
+
+function drawPill(i, t) {
+  const label = ITEMS[i], [cx, cy] = POS[i % POS.length];
+  const t0 = AT + i * GAP;
+  const tOut = D - 1.05 + i * 0.09;
+  if (t < t0 || t > tOut + 0.35) return;
+
+  ctx.font = FONT;
+  const tw = ctx.measureText(label).width;
+  const pw = tw + PH + 62;
+  const left = cx < W / 2;
+  // grows out from the side nearest the middle of the frame (towards the speaker)
+  const ox = left ? cx + pw / 2 - PH / 2 : cx - pw / 2 + PH / 2;
+
+  const inK = spring(seg(t, t0, 0.75));
+  const outK = inBack(seg(t, tOut, 0.32));
+  const s = Math.max(0, inK * (1 - outK));
+  if (s <= 0.001) return;
+  const tilt = (left ? -1 : 1) * 0.055 * (1 - 0.4 * seg(t, t0, 0.5)) + Math.sin(t * 1.7 + i * 2) * 0.012;
+  const bob = Math.sin(t * 2.1 + i * 1.3) * 7 * seg(t, t0 + 0.4, 0.6);
+
+  ctx.save();
+  ctx.translate(ox, cy + bob); ctx.rotate(tilt); ctx.scale(s, s); ctx.translate(-ox, -cy);
+  const x = cx - pw / 2, y = cy - PH / 2;
+
+  // pill
+  ctx.shadowColor = 'rgba(0,0,0,0.32)'; ctx.shadowBlur = 34; ctx.shadowOffsetY = 12;
+  ctx.fillStyle = T.pill; roundRect(x, y, pw, PH, PH / 2); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = T.edge; ctx.lineWidth = 3; roundRect(x + 1.5, y + 1.5, pw - 3, PH - 3, PH / 2 - 1.5); ctx.stroke();
+
+  // check circle: pops a beat after the pill, then the tick draws on
+  const ccx = x + PH / 2 + 4, r = 33;
+  const cK = spring(seg(t, t0 + 0.16, 0.6));
+  ctx.fillStyle = T.check;
+  ctx.beginPath(); ctx.arc(ccx, cy, r * cK, 0, Math.PI * 2); ctx.fill();
+  const tick = outCubic(seg(t, t0 + 0.26, 0.24));
+  if (tick > 0) {
+    const pts = [[-13, 1], [-4, 11], [14, -10]];
+    const l1 = Math.hypot(9, 10), l2 = Math.hypot(18, 21), L = (l1 + l2) * tick;
+    ctx.strokeStyle = T.tick; ctx.lineWidth = 7.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(ccx + pts[0][0], cy + pts[0][1]);
+    if (L <= l1) ctx.lineTo(ccx + lerp(pts[0][0], pts[1][0], L / l1), cy + lerp(pts[0][1], pts[1][1], L / l1));
+    else {
+      ctx.lineTo(ccx + pts[1][0], cy + pts[1][1]);
+      const k = (L - l1) / l2;
+      ctx.lineTo(ccx + lerp(pts[1][0], pts[2][0], k), cy + lerp(pts[1][1], pts[2][1], k));
+    }
+    ctx.stroke();
+  }
+  // ring burst from the check
+  const b = seg(t, t0 + 0.42, 0.45);
+  if (b > 0 && b < 1) {
+    ctx.globalAlpha = 1 - b;
+    ctx.strokeStyle = T.check; ctx.lineWidth = 5 * (1 - b) + 1;
+    ctx.beginPath(); ctx.arc(ccx, cy, r + 8 + 46 * outCubic(b), 0, Math.PI * 2); ctx.stroke();
+    for (let k = 0; k < 8; k++) {
+      const a = k * Math.PI / 4 + i, d1 = r + 18 + 52 * outCubic(b), d2 = d1 + 16 * (1 - b);
+      ctx.strokeStyle = T.burst[k % T.burst.length]; ctx.lineWidth = 6 * (1 - b);
+      ctx.beginPath(); ctx.moveTo(ccx + Math.cos(a) * d1, cy + Math.sin(a) * d1);
+      ctx.lineTo(ccx + Math.cos(a) * d2, cy + Math.sin(a) * d2); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // label slides in from behind the check
+  const lk = outCubic(seg(t, t0 + 0.1, 0.4));
+  ctx.save();
+  roundRect(x, y, pw, PH, PH / 2); ctx.clip();
+  ctx.globalAlpha = lk;
+  ctx.fillStyle = T.ink; ctx.font = FONT; ctx.textBaseline = 'middle';
+  ctx.fillText(label, x + PH + 10 - 24 * (1 - lk), cy + 3);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function renderAt(t) {
+  ctx.clearRect(0, 0, W, H);
+  if (BG) ctx.drawImage(BG, 0, 0, W, H); else drawStandIn();
+  for (let i = 0; i < ITEMS.length; i++) drawPill(i, t);
+}
+
+window.renderAt = renderAt;
+window.ready = Promise.all([FONT].map(f => document.fonts.load(f).catch(() => {})));
+if (!RENDER) {
+  window.ready.then(() => {
+    const t0 = performance.now();
+    const loop = now => { renderAt(((now - t0) / 1000) % (D + 0.5)); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  });
+}
+</script>
+</body>
+</html>

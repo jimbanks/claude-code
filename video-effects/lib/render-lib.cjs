@@ -99,7 +99,10 @@ const sfx = {
   whoosh: (at, d, vol) => `anoisesrc=d=${d}:c=pink:a=0.6,highpass=f=350,lowpass=f=2600,afade=t=in:d=${(d * 0.4).toFixed(2)},` +
     `afade=t=out:st=${(d * 0.4).toFixed(2)}:d=${(d * 0.6).toFixed(2)},volume=${vol},adelay=${Math.round(at * 1000)}|${Math.round(at * 1000)}`,
   tone: (at, f, d, vol) => `sine=f=${f}:d=${d},afade=t=out:st=0.01:d=${(d - 0.01).toFixed(3)},volume=${vol},adelay=${Math.round(at * 1000)}|${Math.round(at * 1000)}`,
-  thump: (at, vol) => `sine=f=95:d=0.25,afade=t=out:st=0.02:d=0.23,volume=${vol},adelay=${Math.round(at * 1000)}|${Math.round(at * 1000)}`,
+  // short upward-chirping "bloop" for things popping in
+  pop: (at, vol, f = 600) => `aevalsrc='0.9*sin(2*PI*t*(${f}+${f * 4}*t))*exp(-28*t)':d=0.14:s=48000,volume=${vol},` +
+    `adelay=${Math.round(at * 1000)}|${Math.round(at * 1000)}`,
+  thump: (at, vol) =>`sine=f=95:d=0.25,afade=t=out:st=0.02:d=0.23,volume=${vol},adelay=${Math.round(at * 1000)}|${Math.round(at * 1000)}`,
 };
 
 /* Encode frames + the clip's audio + a list of sfx sources into MP4. */
