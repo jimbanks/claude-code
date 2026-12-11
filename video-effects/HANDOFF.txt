@@ -1,0 +1,61 @@
+VIDEO EFFECTS — HANDOFF
+=======================
+
+A set of 20 short-form video edit effects (inspired by @taki.gpt's "20 Video
+Effects Created by Claude"), built as HTML canvas pages and rendered to
+1080x1920 / 30fps MP4 on a talking-head clip. Default look: the Claude theme
+(dark #141413, cream #faf9f5, orange #d97757, blue #6a9bcc, green #788c5d;
+Poppins headings). Every effect also takes --theme spades.
+
+Branch: ccr-932b8700-8cghs9
+
+
+STATUS
+------
+Done (each folder has <name>.html + render.cjs; usage is in the render.cjs header):
+  01-orbit            icon ring orbiting the head (needs matte)
+  02-chat-takeover    footage shrinks into a chat attachment, prompt + reply
+  03-frame-escape     head breaks out over the top of a photo card (needs matte)
+  04-snap-zoom        punch-in zooms with blur, shake, viewfinder + readout
+  05-checklist-pop    pill badges spring in with drawn-on ticks
+  06-headline-storm   breaking-news banners slam in, tapes behind head (matte optional)
+  07-zoom-portal      ringed portal, dive through to next scene and back
+  08-growth-curve     grid behind subject, exponential curve, 1x -> 10x badge (matte optional)
+
+To do, in order:
+  09 Studio Reveal (needs matte)   10 B-roll Overlay        11 Paper Cutout (needs matte)
+  12 Dolly Zoom                    13 Magazine Cover (matte) 14 Liquid Glass
+  15 Zoom Through Cut              16 Green Screen (matte)   17 Frame Break
+  18 Digital Zoom                  19 Phone Mockup           20 Checklist
+
+
+SETUP (new machine / session)
+-----------------------------
+  - node + playwright with Chromium, ffmpeg/ffprobe
+  - python3 with mediapipe, opencv-contrib-python, numpy (for the matte tool)
+  - Linux may need: apt-get install -y libegl1 libgles2   (MediaPipe)
+
+The user's footage and rendered videos are NOT committed (the repo publishes a
+site). Re-upload the clip, then make its matte once:
+
+  python3 video-effects/tools/make_matte.py clip.mp4 clip_matte.mp4
+
+and render any effect, e.g.
+
+  node video-effects/08-growth-curve/render.cjs --video clip.mp4 --matte clip_matte.mp4 --out growth.mp4
+
+
+HOW AN EFFECT IS BUILT (03 onwards)
+-----------------------------------
+  lib/render-lib.cjs   extract frames (+ RGBA cut-out when a matte is given), serve over
+                       local http, step the page frame by frame, encode with the clip's
+                       audio + synthesised sfx (whoosh, tone, thump, pop, rise).
+  The page exposes window.ready, window.setFrames(bgUrl, fgUrl), window.renderAt(t);
+  without ?render=1 it loops as a live preview with a stand-in background.
+  tools/make_matte.py  MediaPipe person matte, guided-filter edges, temporal smoothing.
+  fonts/               Poppins, Lora, JetBrains Mono (SIL OFL).
+
+Conventions: no .md files in this folder (Quarto would render them); check a
+contact sheet of stills from each render before shipping; keep overlays off
+the face (for the reference clip the head spans roughly x 140-830, y 250-1100,
+the shoulders fill everything below y ~1250).

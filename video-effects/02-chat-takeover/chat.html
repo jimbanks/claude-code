@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat Takeover · Spades Media</title>
+<style>
+  @font-face { font-family: Poppins; font-weight: 400; src: url(../fonts/poppins-latin-400-normal.woff2) format('woff2'); }
+  @font-face { font-family: Poppins; font-weight: 500; src: url(../fonts/poppins-latin-500-normal.woff2) format('woff2'); }
+  @font-face { font-family: Poppins; font-weight: 600; src: url(../fonts/poppins-latin-600-normal.woff2) format('woff2'); }
+  @font-face { font-family: Lora; font-weight: 400; src: url(../fonts/lora-latin-400-normal.woff2) format('woff2'); }
+  @font-face { font-family: Lora; font-weight: 500; src: url(../fonts/lora-latin-500-normal.woff2) format('woff2'); }
+  html, body { margin: 0; background: #141413; }
+  body { display: grid; place-items: center; min-height: 100vh; }
+  canvas { display: block; height: 96vh; width: auto; max-width: 100vw; border-radius: 18px; }
+  body.render canvas { height: auto; width: auto; border-radius: 0; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script>
+/*
+  Effect 02 · Chat Takeover
+  The frame becomes a chat window: the footage shrinks into an attachment card,
+  a prompt is typed and sent, the assistant replies with a ticked checklist,
+  then the card zooms back out to full frame.
+
+  Query params:
+    theme      claude (default) | spades
+    title      window title            (default "Video edit")
+    prompt     text typed and sent      (default "Add captions and an orbit effect in Claude colours")
+    reply      first line of the reply  (default "Done. Here's your edit:")
+    tasks      checklist, | separated   (default "Trimmed the pauses|Added captions|Orbit effect in Claude colours")
+    file       attachment label         (default "clip.mp4 · 0:06")
+    placeholder composer hint           (default "Reply to Claude…")
+    dur        length in seconds        (default 6.1)
+    video      (live preview only) a video URL to play inside the card
+    render     1 = driven frame by frame by render.cjs
+*/
+const Q = new URLSearchParams(location.search);
+const W = 1080, H = 1920;
+const D = Q.has('dur') ? parseFloat(Q.get('dur')) : 6.1;
+
+const THEMES = {
+  claude: {
+    win: '#faf9f5', bar: '#f3f1ea', border: '#e8e6dc', fg: '#141413', muted: '#87867f',
+    user: '#ece9df', composer: '#ffffff', accent: '#d97757', onAccent: '#faf9f5',
+    accents: ['#d97757', '#6a9bcc', '#788c5d'], ui: 'Poppins', serif: 'Lora', dim: 'rgba(20,20,19,.45)',
+  },
+  spades: {
+    win: '#0E0E10', bar: '#16161A', border: '#2A2A30', fg: '#F2F2F4', muted: '#8A8A93',
+    user: '#1D1D22', composer: '#16161A', accent: '#7CFFB2', onAccent: '#0E0E10',
+    accents: ['#7CFFB2', '#7CFFB2', '#7CFFB2'], ui: 'Inter', serif: 'Inter', dim: 'rgba(14,14,16,.55)',
+  },
+};
+const T = THEMES[Q.get('theme')] || THEMES.claude;
+const TXT = {
+  title: Q.get('title') || 'Video edit',
+  prompt: Q.get('prompt') || 'Add captions and an orbit effect in Claude colours',
+  reply: Q.get('reply') || "Done. Here's your edit:",
+  tasks: (Q.get('tasks') || 'Trimmed the pauses|Added captions|Orbit effect in Claude colours').split('|').slice(0, 4),
+  file: Q.get('file') || 'clip.mp4 · 0:06',
+  placeholder: Q.get('placeholder') || 'Reply to Claude…',
+};
+
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const RENDER = Q.get('render') === '1';
+if (RENDER) document.body.classList.add('render');
+
+// ---------- footage source ----------
+let FRAME = null;                       // Image or <video> holding the current 1080x1920 frame
+window.setFrame = url => new Promise(res => {
+  const im = new Image(); im.onload = () => { FRAME = im; res(); }; im.onerror = () => res(); im.src = url;
+});
+if (!RENDER && Q.get('video')) {
+  const v = document.createElement('video');
+  Object.assign(v, { src: Q.get('video'), muted: true, loop: true, playsInline: true });
+  v.addEventListener('loadeddata', () => { FRAME = v; v.play(); });
+}
+const small = document.createElement('canvas'); small.width = 108; small.height = 192;
+const sctx = small.getContext('2d');
+
+// ---------- helpers ----------
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const outCubic = x => 1 - Math.pow(1 - x, 3);
+const inOutCubic = x => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const outBack = x => { const c1 = 1.5, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+const seg = (t, a, d) => clamp((t - a) / d);
+function rr(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function font(w, px, fam = T.ui) { return `${w} ${px}px ${fam}, Inter, system-ui, sans-serif`; }
+function wrap(g, text, maxW) {
+  const words = text.split(' '), lines = []; let cur = '';
+  for (const w of words) {
+    const next = cur ? cur + ' ' + w : w;
+    if (g.measureText(next).width > maxW && cur) { lines.push(cur); cur = w; } else cur = next;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+function burst(g, x, y, size, color, rot = 0) {
+  g.save(); g.translate(x, y); g.rotate(rot);
+  g.strokeStyle = color; g.lineCap = 'round'; g.lineWidth = size * 0.075;
+  for (let i = 0; i < 12; i++) {
+    const a = i * Math.PI / 6 + 0.12, L = size * (i % 2 ? 0.38 : 0.5) * (1 + 0.07 * Math.sin(i * 2.3));
+    g.beginPath(); g.moveTo(Math.cos(a) * size * 0.05, Math.sin(a) * size * 0.05); g.lineTo(Math.cos(a) * L, Math.sin(a) * L); g.stroke();
+  }
+  g.restore();
+}
+function drawFrame(g, x, y, w, h) {
+  if (FRAME) { g.drawImage(FRAME, x, y, w, h); return; }
+  const lg = g.createLinearGradient(x, y, x + w, y + h);
+  lg.addColorStop(0, '#6a9bcc'); lg.addColorStop(1, '#788c5d');
+  g.fillStyle = lg; g.fillRect(x, y, w, h);
+  g.fillStyle = 'rgba(250,249,245,.85)'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = font(500, Math.max(18, w * 0.06)); g.fillText('[ your clip ]', x + w / 2, y + h / 2);
+}
+
+// ---------- layout (window-local = screen at full takeover) ----------
+const WIN = { x: 36, y: 60, w: 1008, h: 1800, r: 40 };
+const CARD = { x: 444, y: 192, w: 560, h: 996, r: 28 };
+const PAD = 76, RIGHT = 1004;
+const COMPOSER = { x: PAD, y: 1696, w: RIGHT - PAD, h: 124, r: 30 };
+
+// ---------- timeline ----------
+function timeline(t) {
+  const kin = outCubic(seg(t, 0.35, 0.8));
+  const kout = inOutCubic(seg(t, D - 1.25, 0.85));
+  return {
+    m: kin * (1 - kout),                    // takeover amount 0..1
+    ui: clamp(kin * 1.6) * (1 - clamp(kout * 1.8)),
+    typed: seg(t, 1.3, 0.95),
+    sent: t >= 2.38,
+    press: t > 2.3 && t < 2.5 ? Math.sin(Math.PI * seg(t, 2.3, 0.2)) : 0,
+    bubble: outCubic(seg(t, 2.4, 0.35)),
+    avatar: outBack(seg(t, 2.8, 0.35)),
+    thinking: t >= 2.9 && t < 3.3,
+    reply: seg(t, 3.3, 0.45),
+    task: i => seg(t, 3.85 + i * 0.27, 0.3),
+  };
+}
+
+// ---------- drawing ----------
+function windowTransform(m) {
+  const s = 0.93 + 0.07 * m;
+  return { s, map: (x, y) => [540 + (x - 540) * s, 960 + (y - 960) * s] };
+}
+function drawBackdrop(g, tl) {
+  // blurred, dimmed copy of the footage behind the window
+  sctx.clearRect(0, 0, 108, 192);
+  sctx.filter = 'blur(2px)';
+  if (FRAME) sctx.drawImage(FRAME, 0, 0, 108, 192); else { sctx.fillStyle = '#6a9bcc'; sctx.fillRect(0, 0, 108, 192); }
+  sctx.filter = 'none';
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(small, -20, -36, W + 40, H + 72);
+  g.fillStyle = T.dim; g.globalAlpha = tl.m; g.fillRect(0, 0, W, H); g.globalAlpha = 1;
+}
+function drawWindow(g, tl, t) {
+  const { s } = windowTransform(tl.m);
+  g.save();
+  g.globalAlpha = tl.ui;
+  g.translate(540, 960); g.scale(s, s); g.translate(-540, -960);
+
+  // window body
+  g.shadowColor = 'rgba(0,0,0,.35)'; g.shadowBlur = 70; g.shadowOffsetY = 24;
+  rr(g, WIN.x, WIN.y, WIN.w, WIN.h, WIN.r); g.fillStyle = T.win; g.fill();
+  g.shadowColor = 'transparent';
+  g.strokeStyle = T.border; g.lineWidth = 2; g.stroke();
+
+  // title bar
+  g.save(); rr(g, WIN.x, WIN.y, WIN.w, WIN.h, WIN.r); g.clip();
+  g.fillStyle = T.bar; g.fillRect(WIN.x, WIN.y, WIN.w, 96);
+  g.restore();
+  g.strokeStyle = T.border; g.beginPath(); g.moveTo(WIN.x, WIN.y + 96); g.lineTo(WIN.x + WIN.w, WIN.y + 96); g.stroke();
+  ['#ff5f57', '#febc2e', '#28c840'].forEach((c, i) => { g.fillStyle = c; g.beginPath(); g.arc(WIN.x + 50 + i * 36, WIN.y + 48, 11, 0, Math.PI * 2); g.fill(); });
+  g.font = font(500, 30); g.fillStyle = T.fg; g.textAlign = 'left'; g.textBaseline = 'middle';
+  const tw = g.measureText(TXT.title).width, tx = 540 - (tw + 46) / 2;
+  burst(g, tx + 15, WIN.y + 48, 32, T.accent);
+  g.fillText(TXT.title, tx + 46, WIN.y + 50);
+
+  // user prompt bubble (after send)
+  g.font = font(400, 34);
+  const lines = wrap(g, TXT.prompt, 640);
+  const bw = Math.max(...lines.map(l => g.measureText(l).width)) + 60, bh = lines.length * 50 + 44;
+  const by = CARD.y + CARD.h + 26;
+  if (tl.sent) {
+    g.save(); g.globalAlpha *= tl.bubble; g.translate(0, (1 - tl.bubble) * 40);
+    rr(g, RIGHT - bw, by, bw, bh, 30); g.fillStyle = T.user; g.fill();
+    g.fillStyle = T.fg; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+    lines.forEach((l, i) => g.fillText(l, RIGHT - bw + 30, by + 58 + i * 50));
+    g.restore();
+  }
+
+  // assistant reply
+  const ay = by + bh + 44;
+  if (tl.avatar > 0) {
+    const spin = tl.thinking ? t * 6 : 0.4;
+    g.save(); g.globalAlpha *= clamp(tl.avatar);
+    burst(g, PAD + 26, ay + 26, 54 * tl.avatar, T.accent, spin);
+    g.restore();
+    if (tl.thinking) {
+      for (let i = 0; i < 3; i++) {
+        g.fillStyle = T.muted; g.globalAlpha = tl.ui * (0.35 + 0.65 * Math.max(0, Math.sin(t * 10 - i * 0.9)));
+        g.beginPath(); g.arc(PAD + 92 + i * 26, ay + 28, 7, 0, Math.PI * 2); g.fill();
+      }
+      g.globalAlpha = tl.ui;
+    }
+  }
+  if (tl.reply > 0) {
+    g.font = font(400, 38, T.serif); g.fillStyle = T.fg; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+    const n = Math.round(TXT.reply.length * tl.reply);
+    g.fillText(TXT.reply.slice(0, n), PAD + 76, ay + 40);
+  }
+  TXT.tasks.forEach((task, i) => {
+    const k = tl.task(i); if (k <= 0) return;
+    const y = ay + 100 + i * 64, col = T.accents[i % T.accents.length];
+    g.save(); g.globalAlpha *= outCubic(k); g.translate((1 - outCubic(k)) * 30, 0);
+    const pop = outBack(k);
+    g.fillStyle = col; g.beginPath(); g.arc(PAD + 96, y, 21 * pop, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = T.onAccent; g.lineWidth = 5; g.lineCap = 'round'; g.lineJoin = 'round';
+    if (k > 0.35) { g.beginPath(); g.moveTo(PAD + 86, y + 1); g.lineTo(PAD + 93, y + 8); g.lineTo(PAD + 107, y - 8); g.stroke(); }
+    g.font = font(400, 33); g.fillStyle = T.fg; g.textBaseline = 'middle';
+    g.fillText(task, PAD + 136, y + 2);
+    g.restore();
+  });
+
+  // composer
+  rr(g, COMPOSER.x, COMPOSER.y, COMPOSER.w, COMPOSER.h, COMPOSER.r);
+  g.fillStyle = T.composer; g.fill(); g.strokeStyle = T.border; g.lineWidth = 2; g.stroke();
+  g.font = font(400, 34); g.textAlign = 'left'; g.textBaseline = 'middle';
+  const cyText = COMPOSER.y + COMPOSER.h / 2 + 2;
+  let typed = '';
+  if (!tl.sent && tl.typed > 0) {
+    typed = TXT.prompt.slice(0, Math.round(TXT.prompt.length * tl.typed));
+    // keep the tail visible if it is longer than the box
+    while (g.measureText(typed).width > COMPOSER.w - 190) typed = typed.slice(1);
+    g.fillStyle = T.fg; g.fillText(typed, COMPOSER.x + 36, cyText);
+  } else {
+    g.fillStyle = T.muted; g.fillText(TXT.placeholder, COMPOSER.x + 36, cyText);
+  }
+  if (!tl.sent && tl.typed > 0 && Math.floor(t * 2.4) % 2 === 0) {
+    const cx = COMPOSER.x + 40 + g.measureText(typed).width;
+    g.fillStyle = T.accent; g.fillRect(cx, cyText - 22, 3, 44);
+  }
+  // send button with paper plane
+  const sb = 84, sx = COMPOSER.x + COMPOSER.w - sb - 20, sy = COMPOSER.y + (COMPOSER.h - sb) / 2;
+  const ready = tl.typed > 0.05 && !tl.sent;
+  g.save(); g.translate(sx + sb / 2, sy + sb / 2); g.scale(1 - 0.14 * tl.press, 1 - 0.14 * tl.press);
+  rr(g, -sb / 2, -sb / 2, sb, sb, 22); g.fillStyle = ready || tl.press > 0 ? T.accent : T.border; g.fill();
+  g.fillStyle = ready || tl.press > 0 ? T.onAccent : T.muted;
+  g.beginPath(); g.moveTo(-22, -2); g.lineTo(24, -20); g.lineTo(8, 24); g.lineTo(0, 6); g.closePath(); g.fill();
+  g.strokeStyle = ready || tl.press > 0 ? T.accent : T.border; g.lineWidth = 3;
+  g.beginPath(); g.moveTo(0, 6); g.lineTo(22, -18); g.stroke();
+  g.restore();
+
+  g.restore();
+}
+function drawFootage(g, tl) {
+  const { map, s } = windowTransform(tl.m);
+  const [cx, cy] = map(CARD.x, CARD.y);
+  const r = {
+    x: lerp(0, cx, tl.m), y: lerp(0, cy, tl.m),
+    w: lerp(W, CARD.w * s, tl.m), h: lerp(H, CARD.h * s, tl.m),
+  };
+  const rad = CARD.r * tl.m;
+  g.save();
+  if (tl.m > 0.001) { g.shadowColor = 'rgba(0,0,0,.28)'; g.shadowBlur = 40 * tl.m; g.shadowOffsetY = 14 * tl.m; }
+  rr(g, r.x, r.y, r.w, r.h, rad); g.fillStyle = '#000'; g.fill();
+  g.shadowColor = 'transparent';
+  g.clip();
+  drawFrame(g, r.x, r.y, r.w, r.h);
+  // attachment chip
+  if (tl.ui > 0.01) {
+    g.globalAlpha = tl.ui;
+    g.font = font(500, 24); const label = TXT.file, lw = g.measureText(label).width + 76;
+    rr(g, r.x + 20, r.y + r.h - 74, lw, 54, 27); g.fillStyle = 'rgba(20,20,19,.62)'; g.fill();
+    g.fillStyle = '#faf9f5';
+    g.beginPath(); g.moveTo(r.x + 42, r.y + r.h - 58); g.lineTo(r.x + 62, r.y + r.h - 47); g.lineTo(r.x + 42, r.y + r.h - 36); g.closePath(); g.fill();
+    g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(label, r.x + 74, r.y + r.h - 46);
+  }
+  g.restore();
+}
+
+function renderAt(t) {
+  const tl = timeline(t);
+  ctx.clearRect(0, 0, W, H);
+  if (tl.m > 0.001) { drawBackdrop(ctx, tl); drawWindow(ctx, tl, t); }
+  drawFootage(ctx, tl);
+}
+window.renderAt = renderAt;
+window.ready = Promise.all(['400 34px Poppins', '500 30px Poppins', '400 38px Lora', '600 30px Poppins'].map(f => document.fonts.load(f).catch(() => {})));
+
+if (!RENDER) {
+  window.ready.then(() => {
+    const t0 = performance.now();
+    const loop = now => { renderAt(((now - t0) / 1000) % (D + 0.5)); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Headline Storm · Spades Media</title>
+<style>
+  @font-face { font-family: Poppins; font-weight: 600; src: url(../fonts/poppins-latin-600-normal.woff2) format('woff2'); }
+  html, body { margin: 0; background: #141413; }
+  body { display: grid; place-items: center; min-height: 100vh; }
+  canvas { display: block; height: 96vh; width: auto; max-width: 100vw; border-radius: 18px; }
+  body.render canvas { height: auto; width: auto; border-radius: 0; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script>
+/*
+  Effect 06 · Headline Storm
+  Slanted "breaking news" banners slam across the screen one after another with
+  motion blur and a kick of shake, piling up into a collage. With a cut-out,
+  the ticker tapes and the top headline sit BEHIND the speaker's head; the rest
+  land in front, over the shoulders. At the end they whip off in turn.
+
+  Query params:
+    headlines  four headlines separated by |  (top one, then three lower ones)
+    ticker     repeating text on the big tape behind the head  (default "BREAKING NEWS")
+    ticker2    text on the second tape                          (default "LIVE")
+    chip       label on the top headline's tag                  (default "BREAKING")
+    theme      claude (default) | spades
+    dur        length in seconds (default 6.1)
+    render     1 = driven frame by frame by render.cjs
+*/
+const Q = new URLSearchParams(location.search);
+const num = (k, d) => (Q.has(k) ? parseFloat(Q.get(k)) : d);
+const W = 1080, H = 1920, FPS = 30;
+const D = num('dur', 6.1);
+const HEAD = (Q.get('headlines') || 'Claude now edits video|Editors of the future|20 effects. Zero timeline.|Made with Claude Code').split('|');
+const TICKER = (Q.get('ticker') || 'Breaking news').toUpperCase();
+const TICKER2 = (Q.get('ticker2') || 'Live').toUpperCase();
+const CHIP = (Q.get('chip') || 'Breaking').toUpperCase();
+
+const THEMES = {
+  claude: { a: '#d97757', light: '#faf9f5', dark: '#141413', b: '#6a9bcc', mute: '#e8e6dc' },
+  spades: { a: '#7CFFB2', light: '#F2F2F4', dark: '#0E0E10', b: '#0A7D4A', mute: '#D8D8DE' },
+};
+const T = THEMES[Q.get('theme')] || THEMES.claude;
+const onA = Q.get('theme') === 'spades' ? T.dark : T.light;   // text colour on the accent
+
+/*
+  The banners. y = centre line on screen, ang = tilt (rad), h = band height,
+  from = -1 slides in from the left / +1 from the right, at = slam time,
+  layer = back (behind the head when there's a cut-out) or front.
+*/
+const BANNERS = [
+  { kind: 'ticker', text: TICKER,  y: 560,  ang: -0.14, h: 132, bg: T.a,    fg: onA,     from: -1, at: 0.30, layer: 'back', speed: -150 },
+  { kind: 'head',   text: HEAD[0], y: 170,  ang: -0.06, h: 150, bg: T.light, fg: T.dark, from: 1,  at: 0.58, layer: 'back', chip: true },
+  { kind: 'ticker', text: TICKER2, y: 900,  ang: 0.12,  h: 104, bg: T.b,    fg: T.light, from: 1,  at: 0.86, layer: 'back', speed: 120 },
+  { kind: 'head',   text: HEAD[1], y: 1310, ang: 0.07,  h: 140, bg: T.dark, fg: T.light, from: -1, at: 1.14, layer: 'front', rule: T.a },
+  { kind: 'head',   text: HEAD[2], y: 1490, ang: -0.05, h: 140, bg: T.a,    fg: onA,     from: 1,  at: 1.42, layer: 'front' },
+  { kind: 'head',   text: HEAD[3], y: 1665, ang: 0.055, h: 140, bg: T.light, fg: T.dark, from: -1, at: 1.70, layer: 'front', star: true },
+].filter(b => b.text);
+const IN = 0.26, OUT = 0.28, OUT_AT = D - 1.2, OUT_GAP = 0.07, BW = 1700;
+
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const layer = document.createElement('canvas'); layer.width = W; layer.height = H;
+const lctx = layer.getContext('2d');
+const one = document.createElement('canvas'); one.width = W; one.height = H;   // one banner's blur samples
+const octx = one.getContext('2d');
+const sprite = document.createElement('canvas'); sprite.width = BW; sprite.height = 200;  // one banner, flat
+const sctx = sprite.getContext('2d');
+const RENDER = Q.get('render') === '1';
+if (RENDER) document.body.classList.add('render');
+
+let BG = null, FG = null;
+const load = url => new Promise(res => { if (!url) return res(null); const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = url; });
+window.setFrames = async (bg, fg) => { [BG, FG] = await Promise.all([load(bg), load(fg)]); };
+
+// ---------- helpers ----------
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const seg = (t, a, d) => clamp((t - a) / d);
+const outBack = x => { const c1 = 1.25, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+const inCubic = x => x * x * x;
+const noise = (i, s) => Math.sin(i * 12.9898 + s * 78.233) * 0.5 + Math.sin(i * 4.1 + s * 1.7) * 0.5;
+
+function star(g, x, y, r, color) {
+  g.save(); g.translate(x, y); g.strokeStyle = color; g.lineCap = 'round'; g.lineWidth = r * 0.2;
+  for (let i = 0; i < 6; i++) { const a = i * Math.PI / 6; g.beginPath(); g.moveTo(Math.cos(a) * r, Math.sin(a) * r); g.lineTo(-Math.cos(a) * r, -Math.sin(a) * r); g.stroke(); }
+  g.restore();
+}
+
+// Horizontal offset of a banner at time t: off-screen → slam → hold (slight drift) → whip off.
+function offsetAt(b, i, t) {
+  const off = b.from * (BW / 2 + W / 2 + 80);
+  if (t < b.at) return null;
+  const k = seg(t, b.at, IN);
+  let x = lerp(off, 0, outBack(k));
+  x += -b.from * 10 * seg(t, b.at + IN, 4);                   // keeps drifting a little
+  const tOut = OUT_AT + i * OUT_GAP;
+  if (t > tOut) {
+    const o = inCubic(seg(t, tOut, OUT));
+    if (o >= 1) return null;
+    x = lerp(x, -off, o);                                       // whips out the other side
+  }
+  return x;
+}
+
+function fitFont(g, text, maxW, maxPx) {
+  let px = maxPx;
+  g.font = `600 ${px}px Poppins`;
+  const w = g.measureText(text).width;
+  if (w > maxW) px = Math.floor(px * maxW / w);
+  g.font = `600 ${px}px Poppins`;
+  return px;
+}
+
+// Draw one banner, centred on (0,0) in its own rotated frame.
+function drawBanner(g, b, t) {
+  const h = b.h;
+  g.fillStyle = b.bg; g.fillRect(-BW / 2, -h / 2, BW, h);
+  g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(-BW / 2, h / 2 - 8, BW, 8);    // printed-sticker underside
+  if (b.rule) { g.fillStyle = b.rule; g.fillRect(-BW / 2, -h / 2, BW, 10); g.fillRect(-BW / 2, h / 2 - 10, BW, 10); }
+
+  g.fillStyle = b.fg; g.textBaseline = 'middle';
+  g.save();
+  g.transform(1, 0, -0.2, 1, 0, 0);          // forward slant
+  if (b.kind === 'ticker') {
+    const px = Math.round(h * 0.5);
+    g.font = `600 ${px}px Poppins`; g.letterSpacing = '6px';
+    const unit = g.measureText(b.text).width + px * 1.6;
+    const shift = ((t * b.speed) % unit + unit) % unit;
+    for (let x = -BW / 2 - unit + shift; x < BW / 2; x += unit) {
+      g.fillText(b.text, x, 3);
+      star(g, x + unit - px * 0.8, 0, px * 0.28, b.fg);
+    }
+  } else {
+    const maxW = 900 - (b.chip ? 250 : 0) - (b.star ? 70 : 0);
+    const px = fitFont(g, b.text.toUpperCase(), maxW, Math.round(h * 0.46));
+    g.letterSpacing = '1px';
+    const text = b.text.toUpperCase(), tw = g.measureText(text).width;
+    let x0 = -tw / 2;
+    if (b.chip) {
+      g.font = `600 ${Math.round(h * 0.26)}px Poppins`; g.letterSpacing = '3px';
+      const cw = g.measureText(CHIP).width + 44, ch = h * 0.5;
+      const total = cw + 26 + tw;
+      const cx = -total / 2;
+      g.fillStyle = T.a; g.fillRect(cx, -ch / 2, cw, ch);
+      g.fillStyle = onA; g.fillText(CHIP, cx + 22, 2);
+      x0 = cx + cw + 26;
+      g.font = `600 ${px}px Poppins`; g.letterSpacing = '1px'; g.fillStyle = b.fg;
+    }
+    if (b.star) x0 += 36;
+    g.fillText(text, x0, 4);
+    if (b.star) star(g, x0 - 46, 0, px * 0.36, T.a);
+  }
+  g.restore();
+}
+
+// All banners of one layer → the offscreen layer, with motion blur when moving fast.
+function paintLayer(which, t, shake) {
+  lctx.clearRect(0, 0, W, H);
+  BANNERS.forEach((b, i) => {
+    if (b.layer !== which) return;
+    const x = offsetAt(b, i, t); if (x === null) return;
+    const xp = offsetAt(b, i, t - 1 / FPS);
+    const moving = xp === null ? 200 : Math.abs(x - xp);
+    const N = moving > 6 ? 10 : 1;
+    // samples add up on their own canvas ('lighter' on premultiplied pixels = a true average),
+    // then the banner is laid over the ones already landed
+    sctx.clearRect(0, 0, BW, sprite.height);
+    sctx.save(); sctx.translate(BW / 2, sprite.height / 2); drawBanner(sctx, b, t); sctx.restore();
+    octx.clearRect(0, 0, W, H);
+    octx.globalCompositeOperation = 'lighter';
+    for (let s = 0; s < N; s++) {
+      const ts = t - (s / Math.max(1, N - 1)) * (0.7 / FPS);
+      const xs = N === 1 ? x : (offsetAt(b, i, ts) ?? x);
+      octx.save();
+      octx.globalAlpha = 1 / N;
+      octx.translate(W / 2 + xs + shake.x, b.y + shake.y); octx.rotate(b.ang);
+      octx.drawImage(sprite, -BW / 2, -sprite.height / 2);
+      octx.restore();
+    }
+    octx.globalCompositeOperation = 'source-over';
+    lctx.drawImage(one, 0, 0);
+  });
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.38)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 14;
+  ctx.drawImage(layer, 0, 0);
+  ctx.restore();
+}
+
+function drawStandIn() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#5d7b78'); g.addColorStop(1, '#3d5452');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+function drawStandInPerson() {
+  ctx.fillStyle = '#d8a48f';
+  ctx.beginPath(); ctx.ellipse(490, 660, 320, 420, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1f2a3d';
+  ctx.beginPath(); ctx.moveTo(0, 1250); ctx.quadraticCurveTo(490, 1050, 1080, 1220); ctx.lineTo(1080, 1920); ctx.lineTo(0, 1920); ctx.fill();
+}
+
+function renderAt(t) {
+  // shake: a short decaying kick on every slam
+  const shake = { x: 0, y: 0 };
+  for (const b of BANNERS) {
+    const u = t - (b.at + IN * 0.75);
+    if (u < 0 || u > 0.2) continue;
+    const a = Math.pow(1 - u / 0.2, 2) * 12, f = Math.floor(u * 60);
+    shake.x += noise(f, b.at) * a; shake.y += noise(f, b.at + 3) * a;
+  }
+  ctx.clearRect(0, 0, W, H);
+  ctx.save();
+  ctx.translate(W / 2 + shake.x, H / 2 + shake.y);
+  const z = 1 + (Math.abs(shake.x) + Math.abs(shake.y)) / 400; ctx.scale(z, z); ctx.translate(-W / 2, -H / 2);
+  if (BG) ctx.drawImage(BG, 0, 0, W, H); else { drawStandIn(); drawStandInPerson(); }
+  ctx.restore();
+
+  paintLayer('back', t, shake);
+  // the speaker on top of the back banners (only possible with a cut-out)
+  ctx.save();
+  ctx.translate(W / 2 + shake.x, H / 2 + shake.y); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2);
+  if (FG) ctx.drawImage(FG, 0, 0, W, H);
+  else if (!BG) drawStandInPerson();
+  ctx.restore();
+  paintLayer('front', t, shake);
+}
+
+window.renderAt = renderAt;
+window.ready = Promise.all(['600 60px Poppins'].map(f => document.fonts.load(f).catch(() => {})));
+if (!RENDER) {
+  window.ready.then(() => {
+    const t0 = performance.now();
+    const loop = now => { renderAt(((now - t0) / 1000) % (D + 0.5)); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  });
+}
+</script>
+</body>
+</html>

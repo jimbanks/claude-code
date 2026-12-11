@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snap Zoom · Spades Media</title>
+<style>
+  @font-face { font-family: Poppins; font-weight: 600; src: url(../fonts/poppins-latin-600-normal.woff2) format('woff2'); }
+  html, body { margin: 0; background: #141413; }
+  body { display: grid; place-items: center; min-height: 100vh; }
+  canvas { display: block; height: 96vh; width: auto; max-width: 100vw; border-radius: 18px; }
+  body.render canvas { height: auto; width: auto; border-radius: 0; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script>
+/*
+  Effect 04 · Snap Zoom
+  Hard punch-ins on the face: the shot snaps in with a zoom blur, a small kick of
+  camera shake and a flash, holds, then snaps straight back out. Thin viewfinder
+  corners and a zoom readout pop in while it's punched in.
+
+  Query params:
+    zooms   punches as start:scale:hold, comma-separated   (default "1.2:1.45:1.15,3.45:1.85:1.25")
+    fx, fy  the point to zoom on, in the 1080x1920 frame    (default 505, 640 — between the eyes)
+    eyeline where that point sits on screen when punched in, 0-1 of the height (default 0.40)
+    theme   claude (default) | spades
+    ui      1 (default) shows the corners + readout, 0 hides them
+    dur     length in seconds (default 6.1)
+    render  1 = driven frame by frame by render.cjs
+*/
+const Q = new URLSearchParams(location.search);
+const num = (k, d) => (Q.has(k) ? parseFloat(Q.get(k)) : d);
+const W = 1080, H = 1920, FPS = 30;
+const D = num('dur', 6.1);
+const FX = num('fx', 505), FY = num('fy', 640);
+const EYE_LINE = num('eyeline', 0.40);   // where the focus point sits on screen when punched in (fraction of height)
+const UI = Q.get('ui') !== '0';
+const ZOOMS = (Q.get('zooms') || '1.2:1.45:1.15,3.45:1.85:1.25').split(',').map(s => {
+  const [t, s2, h] = s.split(':').map(parseFloat); return { t, s: s2, h };
+});
+const IN = 0.13, OUT = 0.15;            // snap durations
+
+const THEMES = {
+  claude: { accent: '#d97757', pillBg: 'rgba(20,20,19,0.72)', pillFg: '#faf9f5', flash: '#faf9f5' },
+  spades: { accent: '#7CFFB2', pillBg: 'rgba(14,14,16,0.72)', pillFg: '#F2F2F4', flash: '#F2F2F4' },
+};
+const T = THEMES[Q.get('theme')] || THEMES.claude;
+
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const RENDER = Q.get('render') === '1';
+if (RENDER) document.body.classList.add('render');
+
+let BG = null;
+const load = url => new Promise(res => { if (!url) return res(null); const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = url; });
+window.setFrames = async bg => { BG = await load(bg); };
+
+// ---------- helpers ----------
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const outExpo = x => (x >= 1 ? 1 : 1 - Math.pow(2, -10 * x));
+const inOutQuart = x => (x < 0.5 ? 8 * x ** 4 : 1 - Math.pow(-2 * x + 2, 4) / 2);
+const outBack = x => { const c1 = 2.2, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+const noise = (i, s) => Math.sin(i * 12.9898 + s * 78.233) * 0.5 + Math.sin(i * 4.1 + s * 1.7) * 0.5;
+
+// Zoom amount at time t (1 = full frame). Snaps in with an expo ease, out with a quart.
+function zoomAt(t) {
+  let z = 1;
+  for (const p of ZOOMS) {
+    const a = p.t, b = p.t + IN, c = b + p.h, d = c + OUT;
+    if (t < a || t > d) continue;
+    if (t < b) z = lerp(1, p.s, outExpo((t - a) / IN));
+    else if (t < c) z = p.s * (1 + 0.025 * ((t - b) / p.h));      // slow creep while holding
+    else z = lerp(p.s * 1.025, 1, inOutQuart((t - c) / OUT));
+  }
+  return z;
+}
+// Which punch is active and how far in (for UI/flash/shake)
+function punchState(t) {
+  for (const p of ZOOMS) {
+    const end = p.t + IN + p.h + OUT;
+    if (t >= p.t && t <= end + 0.35) return { p, since: t - p.t, toEnd: end - OUT - t };
+  }
+  return null;
+}
+
+// Camera transform: scale z about the focus point, clamped so no edges show.
+function camera(t) {
+  const z = zoomAt(t);
+  const k = (z - 1) / Math.max(0.0001, Math.max(...ZOOMS.map(p => p.s)) - 1);
+  // focus moves from frame centre to the face as we punch in
+  const cx = lerp(W / 2, FX, clamp(k * 3)), cy = lerp(H / 2, FY, clamp(k * 3));
+  const sy0 = lerp(H / 2, H * EYE_LINE, clamp(k * 3));
+  let x = W / 2 - cx * z, y = sy0 - cy * z;
+  x = clamp(x, W - W * z, 0); y = clamp(y, H - H * z, 0);
+  // impact shake: decays over 0.3s after each snap in
+  let sx = 0, sy = 0, rot = 0;
+  for (const p of ZOOMS) {
+    const u = t - (p.t + IN * 0.6);
+    if (u < 0 || u > 0.3) continue;
+    const a = Math.pow(1 - u / 0.3, 2) * 14 * (p.s - 1);
+    const f = Math.floor(u * 60);
+    sx += noise(f, 1) * a; sy += noise(f, 2) * a; rot += noise(f, 3) * a * 0.0007;
+  }
+  return { z, x, y, sx, sy, rot };
+}
+
+function drawFrame(cam, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(W / 2 + cam.sx, H / 2 + cam.sy); ctx.rotate(cam.rot);
+  const extra = 1 + Math.abs(cam.rot) * 2 + (Math.abs(cam.sx) + Math.abs(cam.sy)) / 500; // cover shake edges
+  ctx.scale(extra, extra); ctx.translate(-W / 2, -H / 2);
+  ctx.translate(cam.x, cam.y); ctx.scale(cam.z, cam.z);
+  if (BG) ctx.drawImage(BG, 0, 0, W, H);
+  else drawStandIn();
+  ctx.restore();
+}
+
+// Stand-in "footage" for the live preview when no frame is loaded.
+function drawStandIn() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#5d7b78'); g.addColorStop(1, '#3d5452');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#e8e6dc'; ctx.fillRect(560, 260, 520, 700);
+  ctx.fillStyle = '#d8a48f';
+  ctx.beginPath(); ctx.ellipse(470, 680, 230, 300, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1f2a3d';
+  ctx.beginPath(); ctx.moveTo(0, 1350); ctx.quadraticCurveTo(470, 1000, 1080, 1300); ctx.lineTo(1080, 1920); ctx.lineTo(0, 1920); ctx.fill();
+  ctx.strokeStyle = '#a3263a'; ctx.lineWidth = 16;
+  ctx.strokeRect(290, 590, 160, 100); ctx.strokeRect(490, 590, 160, 100);
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+function drawUI(t) {
+  const st = punchState(t); if (!st) return;
+  const { p, since, toEnd } = st;
+  const inK = clamp((since - IN * 0.5) / 0.22);           // pops in just after impact
+  const outK = clamp(-toEnd / 0.12);                      // gone as it snaps out
+  const vis = clamp(inK * 4) * (1 - outK);
+  if (vis <= 0) return;
+  const pop = outBack(inK);
+  // viewfinder corners
+  const m = 70, len = 96;
+  const s = lerp(1.18, 1, pop);
+  ctx.save();
+  ctx.globalAlpha = vis;
+  ctx.translate(W / 2, H / 2); ctx.scale(s, s); ctx.translate(-W / 2, -H / 2);
+  ctx.strokeStyle = T.accent; ctx.lineWidth = 9; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 12;
+  const top = 240, bot = H - 300;
+  for (const [x, y, dx, dy] of [[m, top, 1, 1], [W - m, top, -1, 1], [m, bot, 1, -1], [W - m, bot, -1, -1]]) {
+    ctx.beginPath(); ctx.moveTo(x, y + dy * len); ctx.lineTo(x, y); ctx.lineTo(x + dx * len, y); ctx.stroke();
+  }
+  ctx.restore();
+
+  // zoom readout pill, top right inside the corners; the number counts up on entry
+  const shown = lerp(1, p.s, clamp(inK * 1.6));
+  const label = `${+shown.toFixed(inK * 1.6 >= 1 ? 2 : 1)}×`;   // settles on the exact value, e.g. 1.45×
+  ctx.save();
+  ctx.globalAlpha = vis;
+  ctx.font = '600 46px Poppins';
+  const tw = ctx.measureText(label).width;
+  const pw = tw + 96, ph = 82, px = W - m - 30 - pw, py = top + 34;
+  ctx.translate(px + pw, py); ctx.scale(lerp(0.6, 1, pop), lerp(0.6, 1, pop)); ctx.translate(-(px + pw), -py);
+  ctx.fillStyle = T.pillBg; roundRect(px, py, pw, ph, ph / 2); ctx.fill();
+  ctx.fillStyle = T.accent;
+  ctx.beginPath(); ctx.arc(px + 40, py + ph / 2, 11, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = T.pillFg; ctx.textBaseline = 'middle';
+  ctx.fillText(label, px + 66, py + ph / 2 + 2);
+  ctx.restore();
+}
+
+function renderAt(t) {
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+
+  // Motion blur: average sub-frame samples over a half-frame shutter when the zoom is moving fast.
+  const c0 = camera(t), c1 = camera(t - 0.5 / FPS);
+  const speed = Math.abs(c0.z - c1.z) + (Math.abs(c0.sx - c1.sx) + Math.abs(c0.sy - c1.sy)) / 400;
+  const N = speed > 0.01 ? 12 : 1;
+  for (let i = 0; i < N; i++) {
+    const ts = t - (i / Math.max(1, N - 1)) * (0.6 / FPS);
+    drawFrame(N === 1 ? c0 : camera(ts), 1 / (i + 1));   // running average
+  }
+
+  // flash + vignette on impact
+  for (const p of ZOOMS) {
+    const u = t - (p.t + IN * 0.4);
+    if (u > 0 && u < 0.16) {
+      ctx.globalAlpha = 0.22 * (1 - u / 0.16) ** 2;
+      ctx.fillStyle = T.flash; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1;
+    }
+  }
+  const z = c0.z;
+  if (z > 1.01) {
+    const v = clamp((z - 1) / 1.2) * 0.45;
+    const g = ctx.createRadialGradient(W / 2, H * 0.42, W * 0.35, W / 2, H * 0.42, H * 0.7);
+    g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${v})`);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+  if (UI) drawUI(t);
+}
+
+window.renderAt = renderAt;
+window.ready = Promise.all(['600 46px Poppins'].map(f => document.fonts.load(f).catch(() => {})));
+if (!RENDER) {
+  window.ready.then(() => {
+    const t0 = performance.now();
+    const loop = now => { renderAt(((now - t0) / 1000) % (D + 0.5)); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  });
+}
+</script>
+</body>
+</html>

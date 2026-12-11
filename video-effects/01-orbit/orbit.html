@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit · Spades Media</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; background: #0E0E10; }
+  body { display: grid; place-items: center; min-height: 100vh; }
+  canvas { display: block; height: 96vh; width: auto; max-width: 100vw; border-radius: 18px; }
+  body.render canvas { height: auto; width: auto; border-radius: 0; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script>
+/*
+  Effect 01 · Orbit (Spades Media style)
+  A tilted dashed ring orbits the subject's head; icon tiles ride the ring,
+  passing behind the subject (back layer) and in front (front layer).
+
+  Query params:
+    layer = all | back | front | plate | matte   (default all = demo with stand-in presenter)
+    cx, cy, rx  ring centre and horizontal radius in px on a 1080x1920 frame
+    tilt        ring tilt in degrees (default -7)
+    icon        tile size in px (default 124)
+    theme       spades (default) | claude  - ring and tile colours
+    icons       comma list of tiles, e.g. icons=spade,chart,heart,chat,img0
+                built-ins: claude terminal code slash agents plug branch doc
+                           spade play wave type cc cut plus chart heart chat mail target mic star bolt
+                img0, img1 ... = your own images, loaded with setImages([...]) (render.cjs does this)
+    hy          top of the header card in px (default 120; use ~1580 to sit it low)
+    dur         effect length in seconds (default 6)
+    header      1/0 show the Spades series header (default 1)
+    title, num  header text (default "Orbit", "01")
+    render      1 = driven frame by frame by render.cjs; otherwise loops live
+*/
+const Q = new URLSearchParams(location.search);
+const num = (k, d) => (Q.has(k) ? parseFloat(Q.get(k)) : d);
+
+const W = 1080, H = 1920;
+const C = {
+  ink: '#0E0E10', ink2: '#16161A', line: '#2A2A30', muted: '#8A8A93',
+  mint: '#7CFFB2', mintDeep: '#0A7D4A', white: '#FFFFFF',
+};
+const CFG = {
+  cx: num('cx', 540), cy: num('cy', 1000), rx: num('rx', 410),
+  tilt: num('tilt', -7) * Math.PI / 180,
+  icon: num('icon', 124), period: 4.8, dur: num('dur', 6),
+  hy: num('hy', 120),
+  header: Q.get('header') !== '0',
+  title: Q.get('title') || 'Orbit', num: Q.get('num') || '01', total: 20,
+};
+CFG.ry = CFG.rx * 0.29;
+const LAYER = Q.get('layer') || 'all';
+
+// ring + tile colour themes. 'claude' uses Anthropic's Claude palette.
+const THEMES = {
+  spades: {
+    ring: '#7CFFB2', accents: ['#7CFFB2'], fg: '#FFFFFF', faint: '#2A2A30',
+    tileBg: '#16161A', tileBorder: '#2A2A30', topEdge: true, sheen: true,
+    heroBg: '#7CFFB2', heroFg: '#0E0E10', shadow: 'rgba(0,0,0,.55)',
+    icons: 'spade,play,wave,type,cc,cut,plus',
+  },
+  claude: {
+    ring: '#d97757', accents: ['#d97757', '#6a9bcc', '#788c5d'], fg: '#141413', faint: '#e8e6dc',
+    tileBg: '#faf9f5', tileBorder: '#e8e6dc', topEdge: false, sheen: false,
+    heroBg: '#d97757', heroFg: '#faf9f5', shadow: 'rgba(20,20,19,.38)',
+    icons: 'claude,terminal,code,agents,plug,branch,doc',
+  },
+};
+const T = THEMES[Q.get('theme')] || THEMES.spades;
+const rgba = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+const HERO = new Set(['spade', 'claude']);
+const BUILTIN = ['claude', 'terminal', 'code', 'slash', 'agents', 'plug', 'branch', 'doc',
+  'spade', 'play', 'wave', 'type', 'cc', 'cut', 'plus',
+  'chart', 'heart', 'chat', 'mail', 'target', 'mic', 'star', 'bolt'];
+const ICONS = (Q.get('icons') || T.icons).split(',').map(x => x.trim()).filter(Boolean);
+const IMAGES = {};   // 'img0' -> HTMLImageElement, filled by setImages()
+window.setImages = async urls => {
+  await Promise.all(urls.map((u, i) => new Promise(res => {
+    const im = new Image(); im.onload = () => { IMAGES['img' + i] = im; res(); }; im.onerror = res; im.src = u;
+  })));
+};
+
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+if (Q.get('render') === '1') document.body.classList.add('render');
+
+// ---------- easing ----------
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const outCubic = x => 1 - Math.pow(1 - x, 3);
+const inCubic = x => x * x * x;
+const outBack = x => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+const inBack = x => { const c1 = 1.70158, c3 = c1 + 1; return c3 * x * x * x - c1 * x * x; };
+
+// ---------- timeline ----------
+function timeline(t) {
+  const D = CFG.dur;
+  const ringIn = outCubic(clamp(t / 0.7));
+  const ringOut = inCubic(clamp((t - (D - 0.6)) / 0.6));
+  const spin = 1.7 * (1 - Math.exp(-t / 0.45)) + 1.2 * inCubic(clamp((t - (D - 0.8)) / 0.8));
+  const angle = -(2 * Math.PI / CFG.period) * t - spin;
+  const head = t < D / 2 ? outCubic(clamp((t - 0.1) / 0.45)) : 1 - inCubic(clamp((t - (D - 0.5)) / 0.45));
+  return { ringIn, ringOut, angle, head };
+}
+
+// ---------- geometry ----------
+function ringPoint(theta, dr = 0) {
+  const x = (CFG.rx + dr) * Math.cos(theta), y = (CFG.ry + dr * 0.29) * Math.sin(theta);
+  const c = Math.cos(CFG.tilt), s = Math.sin(CFG.tilt);
+  return { x: CFG.cx + x * c - y * s, y: CFG.cy + x * s + y * c, depth: (Math.sin(theta) + 1) / 2 };
+}
+
+// ---------- background + stand-in presenter (demo only) ----------
+function drawPlate(g) {
+  g.fillStyle = C.ink; g.fillRect(0, 0, W, H);
+  let r = g.createRadialGradient(930, 330, 0, 930, 330, 760);
+  r.addColorStop(0, 'rgba(124,255,178,.26)'); r.addColorStop(1, 'rgba(124,255,178,0)');
+  g.fillStyle = r; g.fillRect(0, 0, W, H);
+  r = g.createRadialGradient(80, 1800, 0, 80, 1800, 700);
+  r.addColorStop(0, 'rgba(10,125,74,.22)'); r.addColorStop(1, 'rgba(10,125,74,0)');
+  g.fillStyle = r; g.fillRect(0, 0, W, H);
+  drawSubject(g, false);
+}
+function subjectPath(g) {
+  // one continuous outline: shoulders -> neck -> head -> neck -> shoulders
+  const a0 = Math.atan2(0.883, -0.467), a1 = Math.PI - a0;
+  g.beginPath();
+  g.moveTo(-20, H);
+  g.bezierCurveTo(10, 1330, 120, 1170, 440, 1110);
+  g.quadraticCurveTo(472, 1100, 474, 1040);
+  g.lineTo(470, 966);
+  g.ellipse(540, 800, 150, 188, 0, a0, a1 + Math.PI * 2);
+  g.lineTo(606, 1040);
+  g.quadraticCurveTo(608, 1100, 640, 1110);
+  g.bezierCurveTo(960, 1170, 1070, 1330, 1100, H);
+  g.closePath();
+}
+function drawSubject(g, matte) {
+  g.save();
+  if (matte) { g.fillStyle = '#fff'; subjectPath(g); g.fill('nonzero'); g.restore(); return; }
+  const lg = g.createLinearGradient(0, 600, 0, H);
+  lg.addColorStop(0, '#26262E'); lg.addColorStop(.45, '#1A1A20'); lg.addColorStop(1, '#101013');
+  g.shadowColor = 'rgba(124,255,178,.35)'; g.shadowBlur = 50;
+  g.fillStyle = lg; subjectPath(g); g.fill('nonzero');
+  g.shadowBlur = 0;
+  g.strokeStyle = 'rgba(124,255,178,.30)'; g.lineWidth = 2.5; g.stroke();
+  // stand-in label
+  g.font = '500 26px "JetBrains Mono", ui-monospace, monospace';
+  g.fillStyle = 'rgba(138,138,147,.75)'; g.textAlign = 'center';
+  g.fillText('[ your talking head here ]', 540, 1560);
+  g.restore();
+}
+
+// ---------- ring ----------
+function arcSegments(range, part) {
+  // range: [a0,a1] in theta-space (may exceed 2π). part: back = sin<0, front = sin>0
+  const out = [];
+  const [a0, a1] = range;
+  if (a1 <= a0) return out;
+  for (let k = Math.floor(a0 / Math.PI) - 1; k <= Math.ceil(a1 / Math.PI) + 1; k++) {
+    const s = k * Math.PI, e = s + Math.PI;
+    const isFront = ((k % 2) + 2) % 2 === 0; // [0,π] front, [π,2π] back
+    if ((part === 'front') !== isFront) continue;
+    const lo = Math.max(a0, s), hi = Math.min(a1, e);
+    if (hi > lo) out.push([lo, hi]);
+  }
+  return out;
+}
+function drawRing(g, part, tl, t) {
+  const start = Math.PI / 2;                 // draw on from the front-centre
+  const from = start + tl.ringOut * Math.PI * 2;
+  const to = start + tl.ringIn * Math.PI * 2;
+  const segs = arcSegments([from, to], part);
+  if (!segs.length) return;
+  const back = part === 'back';
+  g.save();
+  g.globalAlpha = back ? 0.5 : 1;
+  for (const [s, e] of segs) {
+    // soft glow band
+    g.beginPath(); g.ellipse(CFG.cx, CFG.cy, CFG.rx, CFG.ry, CFG.tilt, s, e);
+    g.strokeStyle = rgba(T.ring, .22); g.lineWidth = 14; g.shadowColor = T.ring; g.shadowBlur = 28;
+    g.setLineDash([]); g.stroke();
+    // dashed core
+    g.shadowBlur = 10;
+    g.beginPath(); g.ellipse(CFG.cx, CFG.cy, CFG.rx, CFG.ry, CFG.tilt, s, e);
+    g.strokeStyle = T.ring; g.lineWidth = 3.5; g.lineCap = 'round';
+    g.setLineDash([16, 14]); g.lineDashOffset = -t * 46; g.stroke();
+    // thin outer echo ring
+    g.shadowBlur = 0;
+    g.beginPath(); g.ellipse(CFG.cx, CFG.cy, CFG.rx + 34, CFG.ry + 10, CFG.tilt, s, e);
+    g.strokeStyle = rgba(T.ring, .28); g.lineWidth = 1.5; g.setLineDash([]); g.stroke();
+  }
+  g.restore();
+}
+function drawParticles(g, part, tl, t) {
+  const vis = Math.min(tl.ringIn, 1 - tl.ringOut);
+  if (vis <= 0) return;
+  g.save();
+  for (let i = 0; i < 14; i++) {
+    const th = tl.angle * 1.7 + i * (Math.PI * 2 / 14) + Math.sin(i * 7.3) * 0.2;
+    const isFront = Math.sin(th) > 0;
+    if ((part === 'front') !== isFront) continue;
+    const p = ringPoint(th, 34 * ((i % 3) / 2));
+    g.globalAlpha = vis * (0.25 + 0.6 * p.depth);
+    g.fillStyle = T.ring; g.shadowColor = T.ring; g.shadowBlur = 12;
+    g.beginPath(); g.arc(p.x, p.y, 2.2 + 2.4 * p.depth, 0, Math.PI * 2); g.fill();
+  }
+  g.restore();
+}
+
+// ---------- icon tiles ----------
+function rr(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function glyph(g, kind, s, t, ACC, hero) {
+  const FG = hero ? T.heroFg : T.fg;
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  switch (kind) {
+    case 'claude': {
+      // starburst in the spirit of the Claude mark (drawn, not the official logo)
+      const col = hero ? T.heroFg : ACC;
+      g.strokeStyle = col; g.lineWidth = s * 0.072;
+      for (let i = 0; i < 12; i++) {
+        const a = i * Math.PI / 6 + 0.12, L = s * (i % 2 ? 0.24 : 0.31) * (1 + 0.07 * Math.sin(i * 2.3));
+        g.beginPath(); g.moveTo(Math.cos(a) * s * 0.03, Math.sin(a) * s * 0.03); g.lineTo(Math.cos(a) * L, Math.sin(a) * L); g.stroke();
+      }
+      break;
+    }
+    case 'terminal':
+      g.lineWidth = s * 0.065;
+      g.strokeStyle = ACC; g.beginPath(); g.moveTo(-0.22 * s, -0.13 * s); g.lineTo(-0.07 * s, 0); g.lineTo(-0.22 * s, 0.13 * s); g.stroke();
+      g.strokeStyle = FG; g.beginPath(); g.moveTo(0.01 * s, 0.14 * s); g.lineTo(0.22 * s, 0.14 * s); g.stroke();
+      break;
+    case 'code':
+      g.lineWidth = s * 0.06;
+      g.strokeStyle = ACC;
+      g.beginPath(); g.moveTo(-0.1 * s, -0.15 * s); g.lineTo(-0.25 * s, 0); g.lineTo(-0.1 * s, 0.15 * s); g.stroke();
+      g.beginPath(); g.moveTo(0.1 * s, -0.15 * s); g.lineTo(0.25 * s, 0); g.lineTo(0.1 * s, 0.15 * s); g.stroke();
+      g.strokeStyle = FG; g.beginPath(); g.moveTo(0.05 * s, -0.19 * s); g.lineTo(-0.05 * s, 0.19 * s); g.stroke();
+      break;
+    case 'slash':
+      g.strokeStyle = FG; g.lineWidth = s * 0.04;
+      rr(g, -0.21 * s, -0.21 * s, 0.42 * s, 0.42 * s, 0.09 * s); g.stroke();
+      g.strokeStyle = ACC; g.lineWidth = s * 0.07;
+      g.beginPath(); g.moveTo(0.07 * s, -0.12 * s); g.lineTo(-0.07 * s, 0.12 * s); g.stroke();
+      break;
+    case 'agents': {
+      const pts = [-Math.PI / 2, Math.PI / 6, 5 * Math.PI / 6].map(a => [Math.cos(a) * 0.22 * s, Math.sin(a) * 0.22 * s]);
+      g.strokeStyle = FG; g.lineWidth = s * 0.035;
+      pts.forEach(([x, y]) => { g.beginPath(); g.moveTo(0, 0); g.lineTo(x * 0.62, y * 0.62); g.stroke(); });
+      pts.forEach(([x, y]) => { g.beginPath(); g.arc(x, y, 0.062 * s, 0, Math.PI * 2); g.stroke(); });
+      g.fillStyle = ACC; g.beginPath(); g.arc(0, 0, 0.085 * s, 0, Math.PI * 2); g.fill();
+      break;
+    }
+    case 'plug':
+      g.strokeStyle = FG; g.lineWidth = s * 0.05;
+      g.beginPath(); g.moveTo(-0.07 * s, -0.25 * s); g.lineTo(-0.07 * s, -0.13 * s); g.moveTo(0.07 * s, -0.25 * s); g.lineTo(0.07 * s, -0.13 * s); g.stroke();
+      g.fillStyle = FG; rr(g, -0.15 * s, -0.13 * s, 0.3 * s, 0.17 * s, 0.05 * s); g.fill();
+      g.beginPath(); g.moveTo(-0.08 * s, 0.03 * s); g.lineTo(0.08 * s, 0.03 * s); g.lineTo(0.04 * s, 0.11 * s); g.lineTo(-0.04 * s, 0.11 * s); g.closePath(); g.fill();
+      g.strokeStyle = ACC; g.lineWidth = s * 0.05;
+      g.beginPath(); g.moveTo(0, 0.11 * s); g.quadraticCurveTo(0, 0.25 * s, 0.18 * s, 0.25 * s); g.stroke();
+      break;
+    case 'branch':
+      g.strokeStyle = FG; g.lineWidth = s * 0.045;
+      g.beginPath(); g.moveTo(-0.12 * s, -0.14 * s); g.lineTo(-0.12 * s, 0.14 * s); g.stroke();
+      g.beginPath(); g.arc(-0.12 * s, -0.2 * s, 0.058 * s, 0, Math.PI * 2); g.stroke();
+      g.beginPath(); g.arc(-0.12 * s, 0.2 * s, 0.058 * s, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = ACC;
+      g.beginPath(); g.moveTo(0.13 * s, -0.04 * s); g.quadraticCurveTo(0.13 * s, 0.1 * s, -0.1 * s, 0.1 * s); g.stroke();
+      g.beginPath(); g.arc(0.13 * s, -0.1 * s, 0.058 * s, 0, Math.PI * 2); g.stroke();
+      break;
+    case 'doc':
+      g.strokeStyle = FG; g.lineWidth = s * 0.042;
+      g.beginPath(); g.moveTo(-0.17 * s, -0.25 * s); g.lineTo(0.06 * s, -0.25 * s); g.lineTo(0.17 * s, -0.14 * s);
+      g.lineTo(0.17 * s, 0.25 * s); g.lineTo(-0.17 * s, 0.25 * s); g.closePath(); g.stroke();
+      g.beginPath(); g.moveTo(0.06 * s, -0.25 * s); g.lineTo(0.06 * s, -0.14 * s); g.lineTo(0.17 * s, -0.14 * s); g.stroke();
+      g.strokeStyle = ACC;
+      [[-0.03, 0.09], [0.06, 0.09], [0.15, 0.02]].forEach(([y, x2]) => { g.beginPath(); g.moveTo(-0.09 * s, y * s); g.lineTo(x2 * s, y * s); g.stroke(); });
+      break;
+    case 'spade': {
+      const k = s;
+      g.fillStyle = T.heroFg;
+      g.beginPath();
+      g.moveTo(0, -0.31 * k);
+      g.bezierCurveTo(0.10 * k, -0.18 * k, 0.31 * k, -0.07 * k, 0.29 * k, 0.07 * k);
+      g.bezierCurveTo(0.28 * k, 0.20 * k, 0.12 * k, 0.24 * k, 0.035 * k, 0.13 * k);
+      g.bezierCurveTo(0.04 * k, 0.21 * k, 0.07 * k, 0.27 * k, 0.11 * k, 0.31 * k);
+      g.lineTo(-0.11 * k, 0.31 * k);
+      g.bezierCurveTo(-0.07 * k, 0.27 * k, -0.04 * k, 0.21 * k, -0.035 * k, 0.13 * k);
+      g.bezierCurveTo(-0.12 * k, 0.24 * k, -0.28 * k, 0.20 * k, -0.29 * k, 0.07 * k);
+      g.bezierCurveTo(-0.31 * k, -0.07 * k, -0.10 * k, -0.18 * k, 0, -0.31 * k);
+      g.fill();
+      break;
+    }
+    case 'play':
+      g.fillStyle = ACC; g.strokeStyle = ACC; g.lineWidth = s * 0.06;
+      g.beginPath(); g.moveTo(-0.11 * s, -0.17 * s); g.lineTo(0.19 * s, 0); g.lineTo(-0.11 * s, 0.17 * s); g.closePath();
+      g.fill(); g.stroke();
+      break;
+    case 'wave': {
+      const hs = [0.16, 0.32, 0.46, 0.28, 0.18];
+      g.fillStyle = ACC;
+      hs.forEach((h, i) => {
+        const hh = h * s * (0.75 + 0.25 * Math.sin(t * 9 + i * 1.3));
+        rr(g, (-0.24 + i * 0.11) * s - 0.03 * s, -hh / 2, 0.06 * s, hh, 0.03 * s); g.fill();
+      });
+      break;
+    }
+    case 'type':
+      g.fillStyle = FG; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = `800 ${Math.round(s * 0.40)}px Inter, system-ui, sans-serif`;
+      g.fillText('Aa', 0, s * 0.02);
+      g.fillStyle = ACC; rr(g, -0.2 * s, 0.2 * s, 0.4 * s, 0.045 * s, 0.02 * s); g.fill();
+      break;
+    case 'cc':
+      g.strokeStyle = ACC; g.lineWidth = s * 0.04;
+      rr(g, -0.27 * s, -0.19 * s, 0.54 * s, 0.38 * s, 0.08 * s); g.stroke();
+      g.fillStyle = FG; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = `800 ${Math.round(s * 0.24)}px Inter, system-ui, sans-serif`;
+      g.fillText('CC', 0, s * 0.012);
+      break;
+    case 'cut':
+      g.strokeStyle = FG; g.lineWidth = s * 0.045;
+      g.beginPath(); g.moveTo(-0.11 * s, 0.07 * s); g.lineTo(0.13 * s, -0.24 * s); g.stroke();
+      g.beginPath(); g.moveTo(0.11 * s, 0.07 * s); g.lineTo(-0.13 * s, -0.24 * s); g.stroke();
+      g.strokeStyle = ACC;
+      g.beginPath(); g.arc(-0.13 * s, 0.15 * s, 0.075 * s, 0, Math.PI * 2); g.stroke();
+      g.beginPath(); g.arc(0.13 * s, 0.15 * s, 0.075 * s, 0, Math.PI * 2); g.stroke();
+      break;
+    case 'plus':
+      g.strokeStyle = ACC; g.lineWidth = s * 0.07;
+      g.beginPath(); g.moveTo(-0.17 * s, 0); g.lineTo(0.17 * s, 0); g.moveTo(0, -0.17 * s); g.lineTo(0, 0.17 * s); g.stroke();
+      break;
+    case 'chart':
+      g.strokeStyle = T.faint; g.lineWidth = s * 0.03;
+      g.beginPath(); g.moveTo(-0.25 * s, 0.22 * s); g.lineTo(0.25 * s, 0.22 * s); g.stroke();
+      g.strokeStyle = ACC; g.lineWidth = s * 0.06;
+      g.beginPath(); g.moveTo(-0.24 * s, 0.13 * s); g.lineTo(-0.08 * s, -0.01 * s); g.lineTo(0.04 * s, 0.07 * s); g.lineTo(0.23 * s, -0.15 * s); g.stroke();
+      g.beginPath(); g.moveTo(0.1 * s, -0.16 * s); g.lineTo(0.24 * s, -0.16 * s); g.lineTo(0.24 * s, -0.02 * s); g.stroke();
+      break;
+    case 'heart':
+      g.fillStyle = ACC;
+      g.beginPath(); g.moveTo(0, 0.21 * s);
+      g.bezierCurveTo(-0.34 * s, -0.02 * s, -0.22 * s, -0.3 * s, 0, -0.1 * s);
+      g.bezierCurveTo(0.22 * s, -0.3 * s, 0.34 * s, -0.02 * s, 0, 0.21 * s); g.fill();
+      break;
+    case 'chat':
+      g.strokeStyle = FG; g.lineWidth = s * 0.045;
+      g.beginPath(); g.roundRect(-0.25 * s, -0.2 * s, 0.5 * s, 0.32 * s, 0.09 * s);
+      g.moveTo(-0.12 * s, 0.12 * s); g.lineTo(-0.17 * s, 0.24 * s); g.lineTo(0.0 * s, 0.12 * s); g.stroke();
+      g.fillStyle = ACC;
+      [-0.11, 0, 0.11].forEach(dx => { g.beginPath(); g.arc(dx * s, -0.04 * s, 0.035 * s, 0, Math.PI * 2); g.fill(); });
+      break;
+    case 'mail':
+      g.strokeStyle = FG; g.lineWidth = s * 0.045;
+      g.beginPath(); g.roundRect(-0.26 * s, -0.18 * s, 0.52 * s, 0.36 * s, 0.05 * s); g.stroke();
+      g.strokeStyle = ACC;
+      g.beginPath(); g.moveTo(-0.22 * s, -0.12 * s); g.lineTo(0, 0.04 * s); g.lineTo(0.22 * s, -0.12 * s); g.stroke();
+      break;
+    case 'target':
+      g.lineWidth = s * 0.045;
+      g.strokeStyle = ACC; g.beginPath(); g.arc(0, 0, 0.23 * s, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = FG; g.beginPath(); g.arc(0, 0, 0.14 * s, 0, Math.PI * 2); g.stroke();
+      g.fillStyle = ACC; g.beginPath(); g.arc(0, 0, 0.055 * s, 0, Math.PI * 2); g.fill();
+      break;
+    case 'mic':
+      g.strokeStyle = FG; g.lineWidth = s * 0.045;
+      g.beginPath(); g.roundRect(-0.08 * s, -0.26 * s, 0.16 * s, 0.3 * s, 0.08 * s); g.stroke();
+      g.strokeStyle = ACC;
+      g.beginPath(); g.arc(0, -0.04 * s, 0.17 * s, 0.15, Math.PI - 0.15); g.stroke();
+      g.beginPath(); g.moveTo(0, 0.13 * s); g.lineTo(0, 0.24 * s); g.moveTo(-0.09 * s, 0.24 * s); g.lineTo(0.09 * s, 0.24 * s); g.stroke();
+      break;
+    case 'star': {
+      g.fillStyle = ACC; g.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const r = (i % 2 ? 0.11 : 0.26) * s, a = -Math.PI / 2 + i * Math.PI / 5;
+        i ? g.lineTo(r * Math.cos(a), r * Math.sin(a) + 0.02 * s) : g.moveTo(r * Math.cos(a), r * Math.sin(a) + 0.02 * s);
+      }
+      g.closePath(); g.fill();
+      break;
+    }
+    case 'bolt':
+      g.fillStyle = ACC; g.beginPath();
+      g.moveTo(0.05 * s, -0.27 * s); g.lineTo(-0.16 * s, 0.04 * s); g.lineTo(-0.01 * s, 0.04 * s);
+      g.lineTo(-0.05 * s, 0.27 * s); g.lineTo(0.16 * s, -0.06 * s); g.lineTo(0.01 * s, -0.06 * s); g.closePath(); g.fill();
+      break;
+    default: {
+      const im = IMAGES[kind];
+      if (!im) break;
+      // contain-fit the image inside the tile with padding
+      const box = s * 0.62, k = Math.min(box / im.naturalWidth, box / im.naturalHeight);
+      const w = im.naturalWidth * k, h = im.naturalHeight * k;
+      g.drawImage(im, -w / 2, -h / 2, w, h);
+    }
+  }
+}
+function drawTile(g, kind, x, y, scale, alpha, rot, depth, t, acc = T.accents[0]) {
+  const s = CFG.icon;
+  g.save();
+  g.translate(x, y); g.rotate(rot); g.scale(scale, scale);
+  g.globalAlpha = alpha;
+  if (depth < 0.5) g.filter = `blur(${((0.5 - depth) * 3.2).toFixed(2)}px)`;
+  const hero = HERO.has(kind);
+  // shadow
+  g.shadowColor = hero ? rgba(T.heroBg, .55) : T.shadow;
+  g.shadowBlur = hero ? 36 : 26; g.shadowOffsetY = hero ? 0 : 10;
+  rr(g, -s / 2, -s / 2, s, s, s * 0.24);
+  g.fillStyle = hero ? T.heroBg : T.tileBg; g.fill();
+  g.shadowColor = 'transparent'; g.shadowBlur = 0; g.shadowOffsetY = 0;
+  if (!hero) {
+    g.strokeStyle = T.tileBorder; g.lineWidth = 2; g.stroke();
+    g.save(); rr(g, -s / 2, -s / 2, s, s, s * 0.24); g.clip();
+    if (T.topEdge) { g.fillStyle = acc; g.fillRect(-s / 2, -s / 2, s, 5); }   // accent top edge, like the site's cards
+    if (T.sheen) {
+      const hl = g.createLinearGradient(0, -s / 2, 0, 0);
+      hl.addColorStop(0, 'rgba(255,255,255,.07)'); hl.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = hl; g.fillRect(-s / 2, -s / 2, s, s / 2);
+    }
+    g.restore();
+  }
+  glyph(g, kind, s, t, acc, hero);
+  g.restore();
+}
+function drawIcons(g, part, tl, t) {
+  const D = CFG.dur, n = ICONS.length;
+  const items = ICONS.map((kind, i) => {
+    const th = tl.angle + i * (Math.PI * 2 / n);
+    const p = ringPoint(th);
+    const pin = outBack(clamp((t - 0.22 - i * 0.07) / 0.42));
+    const pout = inBack(clamp((t - (D - 0.8) - i * 0.04) / 0.4));
+    const pop = Math.max(0, pin) * Math.max(0, 1 - pout);
+    return { kind, th, p, pop, front: Math.sin(th) > 0, acc: T.accents[i % T.accents.length] };
+  }).filter(o => o.front === (part === 'front') && o.pop > 0.001)
+    .sort((a, b) => a.p.depth - b.p.depth);
+  for (const o of items) {
+    const d = o.p.depth;
+    const scale = (0.68 + 0.42 * d) * o.pop;
+    const alpha = clamp((0.45 + 0.55 * d) * Math.min(1, o.pop * 1.5));
+    const rot = -0.14 * Math.cos(o.th) + CFG.tilt * 0.5;
+    drawTile(g, o.kind, o.p.x, o.p.y, scale, alpha, rot, d, t, o.acc);
+  }
+}
+
+// ---------- Spades series header ----------
+function drawHeader(g, tl, t) {
+  if (!CFG.header || tl.head <= 0) return;
+  const k = tl.head;
+  g.save();
+  g.globalAlpha = k;
+  g.translate(0, (1 - k) * -50);
+  const x = 64, y = CFG.hy, w = W - 128, h = 268;
+  g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 40; g.shadowOffsetY = 12;
+  rr(g, x, y, w, h, 22); g.fillStyle = 'rgba(14,14,16,.86)'; g.fill();
+  g.shadowColor = 'transparent';
+  g.strokeStyle = C.line; g.lineWidth = 2; g.stroke();
+  g.save(); rr(g, x, y, w, h, 22); g.clip(); g.fillStyle = C.mint; g.fillRect(x, y, w, 6); g.restore();
+
+  g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+  g.fillStyle = C.mint; g.font = '600 25px Inter, system-ui, sans-serif';
+  g.letterSpacing = '4px';
+  g.fillText('SPADES MEDIA · EDIT EFFECTS', x + 44, y + 64);
+  g.letterSpacing = '0px';
+
+  // number pill + title
+  g.font = '800 40px Inter, system-ui, sans-serif';
+  const pillW = g.measureText(CFG.num).width + 40;
+  rr(g, x + 44, y + 98, pillW, 68, 34); g.fillStyle = C.mint; g.fill();
+  g.fillStyle = C.ink; g.textAlign = 'center'; g.fillText(CFG.num, x + 44 + pillW / 2, y + 146);
+  g.textAlign = 'left'; g.fillStyle = C.white; g.font = '800 92px Inter, system-ui, sans-serif';
+  g.letterSpacing = '-2px';
+  g.fillText(CFG.title, x + 44 + pillW + 26, y + 165);
+  g.letterSpacing = '0px';
+
+  // progress segments
+  const n = CFG.total, gap = 8, sx = x + 44, sw = w - 88, segW = (sw - gap * (n - 1)) / n, sy = y + 208;
+  const idx = parseInt(CFG.num, 10) - 1;
+  for (let i = 0; i < n; i++) {
+    rr(g, sx + i * (segW + gap), sy, segW, 9, 4.5);
+    g.fillStyle = i < idx ? 'rgba(124,255,178,.45)' : C.line; g.fill();
+    if (i === idx) {
+      const f = clamp(t / (CFG.dur - 0.4));
+      rr(g, sx + i * (segW + gap), sy, Math.max(9, segW * f), 9, 4.5);
+      g.fillStyle = C.mint; g.fill();
+    }
+  }
+  g.restore();
+}
+
+// ---------- frame ----------
+function renderAt(t, layer = LAYER) {
+  const tl = timeline(t);
+  ctx.clearRect(0, 0, W, H);
+  if (layer === 'matte') { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H); drawSubject(ctx, true); return; }
+  if (layer === 'all' || layer === 'plate') drawPlate(ctx);
+  if (layer === 'plate') return;
+  if (layer === 'all' || layer === 'back') {
+    drawRing(ctx, 'back', tl, t); drawParticles(ctx, 'back', tl, t); drawIcons(ctx, 'back', tl, t);
+  }
+  if (layer === 'all') drawSubject(ctx, false);
+  if (layer === 'all' || layer === 'front') {
+    drawRing(ctx, 'front', tl, t); drawParticles(ctx, 'front', tl, t); drawIcons(ctx, 'front', tl, t);
+    drawHeader(ctx, tl, t);
+  }
+}
+window.renderAt = renderAt;
+window.drawTile = drawTile; window.BUILTIN = BUILTIN; window.T = T;
+window.CFG = CFG;
+window.ready = (document.fonts ? Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 2500))]) : Promise.resolve())
+  .then(() => Promise.all(['500 26px "JetBrains Mono"', '800 40px Inter', '600 25px Inter'].map(f => document.fonts.load(f).catch(() => {}))));
+
+if (Q.get('render') !== '1') {
+  window.ready.then(() => {
+    const t0 = performance.now();
+    const loop = now => { renderAt(((now - t0) / 1000) % (CFG.dur + 0.4)); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  });
+}
+</script>
+</body>
+</html>
