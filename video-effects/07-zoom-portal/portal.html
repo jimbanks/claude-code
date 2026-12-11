@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zoom Portal · Spades Media</title>
+<style>
+  @font-face { font-family: Poppins; font-weight: 600; src: url(../fonts/poppins-latin-600-normal.woff2) format('woff2'); }
+  @font-face { font-family: JBMono; font-weight: 400; src: url(../fonts/jetbrains-mono-latin-400-normal.woff2) format('woff2'); }
+  @font-face { font-family: JBMono; font-weight: 600; src: url(../fonts/jetbrains-mono-latin-600-normal.woff2) format('woff2'); }
+  html, body { margin: 0; background: #141413; }
+  body { display: grid; place-items: center; min-height: 100vh; }
+  canvas { display: block; height: 96vh; width: auto; max-width: 100vw; border-radius: 18px; }
+  body.render canvas { height: auto; width: auto; border-radius: 0; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script>
+/*
+  Effect 07 · Zoom Portal
+  A ringed circular portal opens over the shot with the next scene already
+  playing inside it. The camera dives straight through the ring (with a twist
+  and zoom blur) and the next scene takes over the full frame. By default it's
+  a round trip: a second portal opens in the next scene showing the speaker
+  live, and the camera dives back.
+
+  The next scene is either your own clip/image (render.cjs --next) or a built-in
+  Claude Code terminal scene.
+
+  Query params:
+    oneway   1 = stop after the first dive (default 0: round trip)
+    prompt   what gets typed in the built-in terminal scene
+    p1       first portal centre + radius as x,y,r  (default 540,1470,235 — over the chest)
+    p2       return portal x,y,r                    (default 540,1545,215)
+    theme    claude (default) | spades
+    next     1 = next-scene frames are supplied by render.cjs
+    dur      length in seconds (default 6.1)
+    render   1 = driven frame by frame by render.cjs
+*/
+const Q = new URLSearchParams(location.search);
+const num = (k, d) => (Q.has(k) ? parseFloat(Q.get(k)) : d);
+const tri = (k, d) => (Q.get(k) || d).split(',').map(Number);
+const W = 1080, H = 1920, FPS = 30;
+const D = num('dur', 6.1);
+const ONEWAY = Q.get('oneway') === '1';
+const PROMPT = Q.get('prompt') || 'add a zoom portal into the next scene';
+const P1 = tri('p1', '540,1470,235'), P2 = tri('p2', '540,1545,215');
+const HAS_NEXT = Q.get('next') === '1';
+
+const THEMES = {
+  claude: { ring: '#d97757', ring2: '#faf9f5', bg: '#141413', card: '#1d1c1a', cardEdge: '#3a3935', fg: '#faf9f5',
+            dim: '#b0aea5', accent: '#d97757', ok: '#788c5d', blue: '#6a9bcc', dots: ['#d97757', '#b0aea5', '#6a9bcc'], glow: 'rgba(217,119,87,' },
+  spades: { ring: '#7CFFB2', ring2: '#F2F2F4', bg: '#0E0E10', card: '#17171A', cardEdge: '#2E2E34', fg: '#F2F2F4',
+            dim: '#9A9AA3', accent: '#7CFFB2', ok: '#7CFFB2', blue: '#9AB8FF', dots: ['#7CFFB2', '#9A9AA3', '#9A9AA3'], glow: 'rgba(124,255,178,' },
+};
+const T = THEMES[Q.get('theme')] || THEMES.claude;
+
+// ---------- timeline ----------
+const OPEN1 = 0.8, DIVE1 = 1.75, DIVE_LEN = 0.72;
+const OPEN2 = 3.45, DIVE2 = 4.4;
+
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+// offscreen canvases for the two scenes so they can be drawn at any transform
+const mk = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
+const sceneA = mk(), sceneB = mk(), acc = mk();
+const actx = sceneA.getContext('2d'), bctx = sceneB.getContext('2d'), accx = acc.getContext('2d');
+const RENDER = Q.get('render') === '1';
+if (RENDER) document.body.classList.add('render');
+
+let BG = null, NEXT = null;
+const load = url => new Promise(res => { if (!url) return res(null); const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = url; });
+window.setFrames = async bg => {
+  const nx = HAS_NEXT && bg ? bg.replace('/__work/bg/', '/__work/next/bg/') : null;
+  const [b, n] = await Promise.all([load(bg), load(nx)]);
+  BG = b; if (n) NEXT = n;           // if the next clip is shorter, hold its last frame
+};
+
+// ---------- helpers ----------
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const seg = (t, a, d) => clamp((t - a) / d);
+const outCubic = x => 1 - Math.pow(1 - x, 3);
+const inOutCubic = x => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const inExpoOutCubic = x => (x < 0.55 ? 0.35 * Math.pow(x / 0.55, 3) : 0.35 + 0.65 * outCubic((x - 0.55) / 0.45));
+const outBack = x => { const c1 = 1.8, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+
+function roundRect(g, x, y, w, h, r) {
+  g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+}
+function burst(g, x, y, size, color, rot = 0) {
+  g.save(); g.translate(x, y); g.rotate(rot); g.strokeStyle = color; g.lineCap = 'round'; g.lineWidth = size * 0.16;
+  for (let i = 0; i < 12; i++) {
+    const a = i * Math.PI / 6, L = size * (i % 2 ? 0.36 : 0.5);
+    g.beginPath(); g.moveTo(Math.cos(a) * size * 0.08, Math.sin(a) * size * 0.08); g.lineTo(Math.cos(a) * L, Math.sin(a) * L); g.stroke();
+  }
+  g.restore();
+}
+
+// ---------- scene A: the speaker ----------
+function paintA() {
+  if (BG) actx.drawImage(BG, 0, 0, W, H);
+  else {
+    const g = actx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#5d7b78'); g.addColorStop(1, '#3d5452');
+    actx.fillStyle = g; actx.fillRect(0, 0, W, H);
+    actx.fillStyle = '#d8a48f'; actx.beginPath(); actx.ellipse(490, 660, 320, 420, 0, 0, Math.PI * 2); actx.fill();
+    actx.fillStyle = '#1f2a3d'; actx.beginPath(); actx.moveTo(0, 1250); actx.quadraticCurveTo(490, 1050, 1080, 1220);
+    actx.lineTo(1080, 1920); actx.lineTo(0, 1920); actx.fill();
+  }
+}
+
+// ---------- scene B: next clip, or the built-in Claude Code terminal ----------
+function paintB(t) {
+  const g = bctx;
+  if (NEXT) { g.drawImage(NEXT, 0, 0, W, H); return; }
+  g.fillStyle = T.bg; g.fillRect(0, 0, W, H);
+  const glow = g.createRadialGradient(540, 820, 60, 540, 820, 1100);
+  glow.addColorStop(0, T.glow + '0.16)'); glow.addColorStop(1, T.glow + '0)');
+  g.fillStyle = glow; g.fillRect(0, 0, W, H);
+  // dotted grid
+  g.fillStyle = 'rgba(250,249,245,0.07)';
+  for (let y = 40; y < H; y += 60) for (let x = 30; x < W; x += 60) g.fillRect(x, y, 3, 3);
+
+  // title
+  burst(g, 300, 300, 74, T.accent, t * 0.6);
+  g.fillStyle = T.fg; g.font = '600 64px Poppins'; g.textBaseline = 'middle';
+  g.fillText('Claude Code', 360, 306);
+
+  // terminal window
+  const x = 60, y = 420, w = 960, h = 860;
+  g.save();
+  g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 60; g.shadowOffsetY = 24;
+  g.fillStyle = T.card; roundRect(g, x, y, w, h, 30); g.fill();
+  g.restore();
+  g.strokeStyle = T.cardEdge; g.lineWidth = 3; roundRect(g, x + 1.5, y + 1.5, w - 3, h - 3, 29); g.stroke();
+  g.fillStyle = T.cardEdge; g.fillRect(x, y + 86, w, 2);
+  T.dots.forEach((c, i) => { g.fillStyle = c; g.beginPath(); g.arc(x + 48 + i * 38, y + 44, 11, 0, Math.PI * 2); g.fill(); });
+  g.fillStyle = T.dim; g.font = '400 30px JBMono'; g.textAlign = 'center';
+  g.fillText('~/videos — claude', x + w / 2, y + 46); g.textAlign = 'left';
+
+  // welcome box
+  const bx = x + 40, by = y + 124, bw = w - 80, bh = 150;
+  g.strokeStyle = T.accent; g.lineWidth = 3; roundRect(g, bx, by, bw, bh, 18); g.stroke();
+  burst(g, bx + 50, by + 52, 36, T.accent);
+  g.fillStyle = T.fg; g.font = '600 34px JBMono'; g.fillText('Welcome to Claude Code!', bx + 88, by + 54);
+  g.fillStyle = T.dim; g.font = '400 28px JBMono'; g.fillText('/help for help · cwd: ~/videos', bx + 88, by + 104);
+
+  // prompt line, typed
+  const ly = by + bh + 80, lx = bx + 6;
+  const typed = Math.floor(clamp((t - 1.35) / 0.9) * PROMPT.length);
+  g.font = '400 32px JBMono';
+  const pw = g.measureText('> ').width;
+  g.fillStyle = T.accent; g.fillText('>', lx, ly);
+  g.fillStyle = T.fg;
+  const lines = wrap(g, PROMPT.slice(0, typed), bw - pw - 20);
+  lines.forEach((ln, i) => g.fillText(ln, lx + pw, ly + i * 48));
+  const lastW = g.measureText(lines[lines.length - 1] || '').width;
+  if (t < 2.6 || Math.floor(t * 2.4) % 2 === 0) {
+    g.fillStyle = T.accent; g.fillRect(lx + pw + lastW + 4, ly + (lines.length - 1) * 48 - 20, 17, 40);
+  }
+
+  // tool output
+  const steps = [
+    { at: 2.45, dot: T.accent, text: 'Read clip.mp4', sub: '183 frames · 1080×1920' },
+    { at: 2.8, dot: T.blue, text: 'Build portal mask', sub: 'ring r=235 · ease in-expo' },
+    { at: 3.15, dot: T.ok, text: 'Render transition', sub: 'done in 1.2s', tick: true },
+  ];
+  let sy = ly + lines.length * 48 + 46;
+  for (const s of steps) {
+    const k = outCubic(seg(t, s.at, 0.25));
+    if (k <= 0) break;
+    g.globalAlpha = k;
+    const ox = lerp(-24, 0, k);
+    if (s.tick && t > s.at + 0.1) {
+      g.strokeStyle = s.dot; g.lineWidth = 6; g.lineCap = 'round'; g.lineJoin = 'round';
+      g.beginPath(); g.moveTo(lx + ox - 2, sy); g.lineTo(lx + ox + 8, sy + 10); g.lineTo(lx + ox + 26, sy - 12); g.stroke();
+    } else {
+      g.fillStyle = s.dot; g.beginPath(); g.arc(lx + ox + 12, sy, 10, 0, Math.PI * 2); g.fill();
+    }
+    g.fillStyle = T.fg; g.font = '600 32px JBMono'; g.fillText(s.text, lx + ox + 46, sy + 2);
+    g.fillStyle = T.dim; g.font = '400 28px JBMono'; g.fillText('└ ' + s.sub, lx + ox + 46, sy + 50);
+    g.globalAlpha = 1;
+    sy += 112;
+  }
+}
+function wrap(g, text, maxW) {
+  const words = text.split(' '), out = []; let cur = '';
+  for (const w of words) {
+    const nx = cur ? cur + ' ' + w : w;
+    if (g.measureText(nx).width > maxW && cur) { out.push(cur); cur = w; } else cur = nx;
+  }
+  out.push(cur); return out;
+}
+
+// ---------- the portal ----------
+// How far the portal is open (0..1) and how far through the dive (0..1) at time t.
+function portalState(t, open, dive) {
+  return { o: outBack(seg(t, open, 0.5)), k: inExpoOutCubic(seg(t, dive, DIVE_LEN)) };
+}
+
+/*
+  Draw `outer` with a portal at P showing `inner`, dive progress k (0..1).
+  The camera zooms about the portal while panning it to screen centre and
+  twisting slightly; the inner scene grows from s0 to 1 so it lands exactly
+  full frame as the ring leaves the screen.
+*/
+// Smallest extra scale (>= 1) so the rotated, zoomed outer shot leaves no gaps at the frame corners.
+function coverScale(cx, cy, rot, Z, px, py) {
+  const covered = e => [[0, 0], [W, 0], [0, H], [W, H]].every(([x, y]) => {
+    const dx = x - cx, dy = y - cy, c = Math.cos(-rot), s = Math.sin(-rot);
+    const u = (dx * c - dy * s) / (Z * e) + px, v = (dx * s + dy * c) / (Z * e) + py;
+    return u >= -0.5 && u <= W + 0.5 && v >= -0.5 && v <= H + 0.5;
+  });
+  if (covered(1)) return 1;
+  let lo = 1, hi = 3;
+  for (let i = 0; i < 20; i++) { const m = (lo + hi) / 2; if (covered(m)) hi = m; else lo = m; }
+  return hi;
+}
+
+function drawPortal(g, outer, inner, P, o, k, t) {
+  const [px, py, r0] = P;
+  const reach = Math.max(...[[0, 0], [W, 0], [0, H], [W, H]].map(([x, y]) => Math.hypot(x - W / 2, y - H / 2)));
+  const Zend = (reach + 40) / (r0 - 8);
+  const Z = Math.pow(Zend, k);                          // geometric zoom feels linear to the eye
+  // pan and twist grow with the zoom (1 - 1/Z), so the zoomed shot always covers the frame
+  const f = (1 - 1 / Z) / (1 - 1 / Zend);
+  const cx = clamp(lerp(px, W / 2, f), W - (W - px) * Z, px * Z);
+  const cy = clamp(lerp(py, H / 2, f), H - (H - py) * Z, py * Z);
+  const rot = 0.26 * Math.sin(Math.PI * k) * f;
+  const r = r0 * o * Z;
+  const e = coverScale(cx, cy, rot, Z, px, py);
+
+  // outer scene, zoomed about the portal
+  g.save();
+  g.translate(cx, cy); g.rotate(rot); g.scale(Z * e, Z * e); g.translate(-px, -py);
+  g.drawImage(outer, 0, 0);
+  g.restore();
+  if (o <= 0.001) return;
+
+  // inner scene through the hole
+  const s0 = 0.5, s = lerp(s0, 1, k);
+  g.save();
+  g.beginPath(); g.arc(cx, cy, Math.max(0, r), 0, Math.PI * 2); g.clip();
+  g.translate(lerp(cx, W / 2, k), lerp(cy, H / 2, k)); g.rotate(rot * (1 - k)); g.scale(s, s);
+  // keep the middle of the inner scene in the portal centre while it's small
+  g.translate(-W / 2, -lerp(H * 0.46, H / 2, k));
+  g.drawImage(inner, 0, 0);
+  // inner vignette for depth
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  const vg = g.createRadialGradient(cx, cy, r * 0.55, cx, cy, r);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, `rgba(0,0,0,${0.45 * (1 - k)})`);
+  g.fillStyle = vg; g.fillRect(0, 0, W, H);
+  g.restore();
+
+  // the ring
+  const lw = 16 * Z * o;
+  g.save();
+  g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = 30; g.shadowOffsetY = 10;
+  g.strokeStyle = T.ring; g.lineWidth = lw;
+  g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke();
+  g.restore();
+  // orbiting dashes and a soft glow just outside
+  g.save();
+  g.translate(cx, cy); g.rotate(t * 0.9 + rot);
+  g.strokeStyle = T.ring2; g.globalAlpha = 0.85 * o; g.lineWidth = 5 * Z; g.lineCap = 'round';
+  g.setLineDash([22 * Z, 30 * Z]);
+  g.beginPath(); g.arc(0, 0, r + lw * 0.5 + 18 * Z, 0, Math.PI * 2); g.stroke();
+  g.restore();
+  const gl = g.createRadialGradient(cx, cy, r, cx, cy, r + 90 * Z);
+  gl.addColorStop(0, T.glow + '0.35)'); gl.addColorStop(1, T.glow + '0)');
+  g.globalAlpha = o * (1 - k); g.fillStyle = gl;
+  g.beginPath(); g.arc(cx, cy, r + 90 * Z, 0, Math.PI * 2); g.arc(cx, cy, r, 0, Math.PI * 2, true); g.fill();
+  g.globalAlpha = 1;
+}
+
+function composite(g, t) {
+  // first leg: A with a portal into B
+  if (t < DIVE1 + DIVE_LEN) {
+    const { o, k } = portalState(t, OPEN1, DIVE1);
+    drawPortal(g, sceneA, sceneB, P1, t < OPEN1 ? 0 : o, k, t);
+  } else if (ONEWAY || t < OPEN2) {
+    g.drawImage(sceneB, 0, 0);
+  } else if (t < DIVE2 + DIVE_LEN) {
+    const { o, k } = portalState(t, OPEN2, DIVE2);
+    drawPortal(g, sceneB, sceneA, P2, o, k, t);
+  } else {
+    g.drawImage(sceneA, 0, 0);
+  }
+}
+
+function renderAt(t) {
+  paintA(); paintB(t);
+  // zoom blur during the fast middle of each dive: average sub-frame samples
+  const inDive = (t > DIVE1 + 0.12 && t < DIVE1 + DIVE_LEN - 0.04) || (!ONEWAY && t > DIVE2 + 0.12 && t < DIVE2 + DIVE_LEN - 0.04);
+  ctx.clearRect(0, 0, W, H);
+  if (!inDive) { composite(ctx, t); return; }
+  const N = 8;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < N; i++) {
+    accx.clearRect(0, 0, W, H);
+    composite(accx, t - (i / (N - 1)) * (0.7 / FPS));
+    ctx.globalAlpha = 1 / (i + 1);       // running average
+    ctx.drawImage(acc, 0, 0);
+  }
+  ctx.globalAlpha = 1;
+}
+
+window.renderAt = renderAt;
+window.ready = Promise.all(['600 64px Poppins', '400 32px JBMono', '600 32px JBMono'].map(f => document.fonts.load(f).catch(() => {})));
+if (!RENDER) {
+  window.ready.then(() => {
+    const t0 = performance.now();
+    const loop = now => { renderAt(((now - t0) / 1000) % (D + 0.5)); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  });
+}
+</script>
+</body>
+</html>
