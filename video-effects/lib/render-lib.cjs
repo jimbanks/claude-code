@@ -102,6 +102,9 @@ const sfx = {
   // short upward-chirping "bloop" for things popping in
   pop: (at, vol, f = 600) => `aevalsrc='0.9*sin(2*PI*t*(${f}+${f * 4}*t))*exp(-28*t)':d=0.14:s=48000,volume=${vol},` +
     `adelay=${Math.round(at * 1000)}|${Math.round(at * 1000)}`,
+  // a tone gliding from f0 to f1 over d seconds (risers)
+  rise: (at, d, f0, f1, vol) => `aevalsrc='0.5*sin(2*PI*(${f0}*t+${(f1 - f0) / (2 * d)}*t*t))*min(1,t*8)*min(1,(${d}-t)*6)':d=${d}:s=48000,` +
+    `volume=${vol},adelay=${Math.round(at * 1000)}|${Math.round(at * 1000)}`,
   thump: (at, vol) =>`sine=f=95:d=0.25,afade=t=out:st=0.02:d=0.23,volume=${vol},adelay=${Math.round(at * 1000)}|${Math.round(at * 1000)}`,
 };
 

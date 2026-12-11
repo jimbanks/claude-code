@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Growth Curve · Spades Media</title>
+<style>
+  @font-face { font-family: Poppins; font-weight: 600; src: url(../fonts/poppins-latin-600-normal.woff2) format('woff2'); }
+  @font-face { font-family: JBMono; font-weight: 400; src: url(../fonts/jetbrains-mono-latin-400-normal.woff2) format('woff2'); }
+  html, body { margin: 0; background: #141413; }
+  body { display: grid; place-items: center; min-height: 100vh; }
+  canvas { display: block; height: 96vh; width: auto; max-width: 100vw; border-radius: 18px; }
+  body.render canvas { height: auto; width: auto; border-radius: 0; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script>
+/*
+  Effect 08 · Growth Curve
+  The background dims and a glowing chart grid sweeps across it (behind the
+  speaker when there's a cut-out). An orange exponential curve then draws
+  itself, hugging the shoulders before rocketing up past the side of the head,
+  while a badge counts 1× → 10× GROWTH. At the top it lands with a burst, holds,
+  then everything clears.
+
+  Query params:
+    to      final multiple (default 10)        label  word after the number (default "GROWTH")
+    curve   start x,y and end x,y of the curve (default 40,1730,945,170)
+    clear   the curve stays at or below this y while left of `clearx` (keeps it off the face; default 1180)
+    clearx  default 840
+    theme   claude (default) | spades
+    dur     length in seconds (default 6.1)
+    render  1 = driven frame by frame by render.cjs
+*/
+const Q = new URLSearchParams(location.search);
+const num = (k, d) => (Q.has(k) ? parseFloat(Q.get(k)) : d);
+const W = 1080, H = 1920;
+const D = num('dur', 6.1);
+const TO = Math.max(2, Math.round(num('to', 10)));
+const LABEL = (Q.get('label') || 'Growth').toUpperCase();
+const [X0, Y0, X1, Y1] = (Q.get('curve') || '40,1730,945,170').split(',').map(Number);
+const CLEAR_Y = num('clear', 1180), CLEAR_X = num('clearx', 840);
+
+const THEMES = {
+  claude: { line: '#d97757', glow: 'rgba(217,119,87,', grid: 'rgba(250,249,245,', dim: 'rgba(20,20,19,', pill: 'rgba(20,20,19,0.82)',
+            fg: '#faf9f5', mute: '#b0aea5', blue: '#6a9bcc' },
+  spades: { line: '#7CFFB2', glow: 'rgba(124,255,178,', grid: 'rgba(242,242,244,', dim: 'rgba(14,14,16,', pill: 'rgba(14,14,16,0.82)',
+            fg: '#F2F2F4', mute: '#9A9AA3', blue: '#9AB8FF' },
+};
+const T = THEMES[Q.get('theme')] || THEMES.claude;
+
+// ---------- timeline ----------
+const GRID_IN = 0.3, DRAW = 0.95, DRAW_LEN = 2.05, LAND = DRAW + DRAW_LEN, OUT = D - 1.15;
+
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const RENDER = Q.get('render') === '1';
+if (RENDER) document.body.classList.add('render');
+
+let BG = null, FG = null;
+const load = url => new Promise(res => { if (!url) return res(null); const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = url; });
+window.setFrames = async (bg, fg) => { [BG, FG] = await Promise.all([load(bg), load(fg)]); };
+
+// ---------- helpers ----------
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const seg = (t, a, d) => clamp((t - a) / d);
+const outCubic = x => 1 - Math.pow(1 - x, 3);
+const inOutCubic = x => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const outBack = x => { const c1 = 2.4, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+const rand = i => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+// ---------- the curve ----------
+// Exponential: flat along the shoulders, then rockets up. Steepness is chosen so the
+// curve is still at or below CLEAR_Y when it passes CLEAR_X (clear of the face).
+function steepFor() {
+  const u = (CLEAR_X - X0) / (X1 - X0), need = (Y0 - CLEAR_Y) / (Y0 - Y1);
+  let a = 2;
+  while (a < 14 && (Math.exp(a * u) - 1) / (Math.exp(a) - 1) > need) a += 0.1;
+  return a;
+}
+const A = steepFor();
+const shape = u => (Math.exp(A * u) - 1) / (Math.exp(A) - 1);
+// a little organic wobble that fades to nothing at both ends
+const wob = u => Math.sin(u * 23) * 9 * Math.sin(Math.PI * u) + Math.sin(u * 51 + 1) * 4 * Math.sin(Math.PI * u);
+const SAMPLES = 220;
+const PTS = Array.from({ length: SAMPLES + 1 }, (_, i) => {
+  const u = i / SAMPLES;
+  return [lerp(X0, X1, u), lerp(Y0, Y1, shape(u)) + wob(u) * (1 - shape(u))];
+});
+// arc length so the pen moves at an even speed along the line
+const LEN = [0]; for (let i = 1; i < PTS.length; i++) LEN.push(LEN[i - 1] + Math.hypot(PTS[i][0] - PTS[i - 1][0], PTS[i][1] - PTS[i - 1][1]));
+const TOTAL = LEN[LEN.length - 1];
+function pointAt(len) {
+  let i = 1; while (i < LEN.length - 1 && LEN[i] < len) i++;
+  const k = clamp((len - LEN[i - 1]) / (LEN[i] - LEN[i - 1] || 1));
+  return { i, x: lerp(PTS[i - 1][0], PTS[i][0], k), y: lerp(PTS[i - 1][1], PTS[i][1], k) };
+}
+
+function tracePath(upto) {
+  const end = pointAt(upto);
+  ctx.beginPath(); ctx.moveTo(PTS[0][0], PTS[0][1]);
+  for (let i = 1; i < end.i; i++) ctx.lineTo(PTS[i][0], PTS[i][1]);
+  ctx.lineTo(end.x, end.y);
+  return end;
+}
+
+// ---------- layers ----------
+function drawGrid(t) {
+  const wipe = outCubic(seg(t, GRID_IN, 0.75));
+  const gone = seg(t, OUT + 0.25, 0.6);
+  const a = (1 - gone);
+  if (wipe <= 0 || a <= 0) return;
+  // dim the background
+  ctx.fillStyle = T.dim + (0.55 * wipe * a) + ')'; ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, W * wipe, H); ctx.clip();
+  const step = 90, ox = 30, oy = 50;
+  for (let x = ox, n = 0; x < W; x += step, n++) {
+    ctx.strokeStyle = T.grid + ((n % 4 === 0 ? 0.2 : 0.08) * a) + ')'; ctx.lineWidth = n % 4 === 0 ? 2.5 : 1.5;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+  for (let y = oy, n = 0; y < H; y += step, n++) {
+    ctx.strokeStyle = T.grid + ((n % 4 === 0 ? 0.2 : 0.08) * a) + ')'; ctx.lineWidth = n % 4 === 0 ? 2.5 : 1.5;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+  // a scan band running up the grid
+  const sy = H - ((t * 520) % (H + 400)) + 200;
+  const g = ctx.createLinearGradient(0, sy - 160, 0, sy + 20);
+  g.addColorStop(0, T.glow + '0)'); g.addColorStop(0.85, T.glow + (0.10 * a) + ')'); g.addColorStop(1, T.glow + '0)');
+  ctx.fillStyle = g; ctx.fillRect(0, sy - 160, W, 180);
+  // leading edge of the wipe
+  if (wipe < 1) { ctx.fillStyle = T.glow + '0.6)'; ctx.fillRect(W * wipe - 3, 0, 4, H); }
+  ctx.restore();
+}
+
+function drawCurve(t) {
+  const k = inOutCubic(seg(t, DRAW, DRAW_LEN));
+  if (k <= 0) return null;
+  const fade = 1 - seg(t, OUT + 0.1, 0.55);
+  if (fade <= 0) return null;
+  const len = TOTAL * k;
+  ctx.save();
+  ctx.globalAlpha = fade;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+
+  // area under the curve
+  const end = tracePath(len);
+  ctx.lineTo(end.x, Y0 + 200); ctx.lineTo(PTS[0][0], Y0 + 200); ctx.closePath();
+  const ag = ctx.createLinearGradient(0, Y1, 0, Y0 + 200);
+  ag.addColorStop(0, T.glow + '0.22)'); ag.addColorStop(1, T.glow + '0)');
+  ctx.fillStyle = ag; ctx.fill();
+
+  // glow passes then the line
+  const pulse = 1 + 0.25 * Math.sin(t * 6) * seg(t, LAND, 0.3);
+  for (const [w, a] of [[46 * pulse, 0.10], [26, 0.22], [14, 0.5]]) {
+    tracePath(len); ctx.strokeStyle = T.glow + a + ')'; ctx.lineWidth = w; ctx.stroke();
+  }
+  tracePath(len); ctx.strokeStyle = T.line; ctx.lineWidth = 9; ctx.stroke();
+  tracePath(len); ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 2.5; ctx.stroke();
+
+  // data points dropped along the way
+  for (let i = 1; i < 7; i++) {
+    const L = TOTAL * (i / 7);
+    if (L > len) break;
+    const p = pointAt(L), pop = outBack(clamp((len - L) / 60));
+    ctx.fillStyle = T.fg; ctx.beginPath(); ctx.arc(p.x, p.y, 10 * pop, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = T.line; ctx.lineWidth = 5; ctx.stroke();
+  }
+  // pen head
+  ctx.fillStyle = T.glow + '0.35)'; ctx.beginPath(); ctx.arc(end.x, end.y, 34, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = T.fg; ctx.beginPath(); ctx.arc(end.x, end.y, 15, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = T.line; ctx.lineWidth = 6; ctx.stroke();
+
+  // landing burst
+  const b = seg(t, LAND, 0.6);
+  if (b > 0 && b < 1) {
+    ctx.strokeStyle = T.line; ctx.globalAlpha = fade * (1 - b); ctx.lineWidth = 6 * (1 - b) + 1;
+    ctx.beginPath(); ctx.arc(end.x, end.y, 30 + 110 * outCubic(b), 0, Math.PI * 2); ctx.stroke();
+    for (let i = 0; i < 10; i++) {
+      const a = i / 10 * Math.PI * 2 + 0.3, d1 = 40 + 120 * outCubic(b), d2 = d1 + 26 * (1 - b);
+      ctx.strokeStyle = i % 2 ? T.fg : T.line; ctx.lineWidth = 7 * (1 - b);
+      ctx.beginPath(); ctx.moveTo(end.x + Math.cos(a) * d1, end.y + Math.sin(a) * d1);
+      ctx.lineTo(end.x + Math.cos(a) * d2, end.y + Math.sin(a) * d2); ctx.stroke();
+    }
+  }
+  ctx.restore();
+  return { k, end, fade };
+}
+
+// value 1..TO follows the curve's height
+function valueAt(t) {
+  const k = inOutCubic(seg(t, DRAW, DRAW_LEN));
+  const p = pointAt(TOTAL * k);
+  return 1 + (TO - 1) * clamp((Y0 - p.y) / (Y0 - Y1));
+}
+
+function drawAxis(t) {
+  const a = outCubic(seg(t, GRID_IN + 0.35, 0.5)) * (1 - seg(t, OUT + 0.2, 0.5));
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha = a;
+  ctx.font = '400 28px JBMono'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  const marks = [1, Math.round(TO / 2), TO];
+  for (const m of marks) {
+    const y = lerp(Y0, Y1, (m - 1) / (TO - 1));
+    ctx.fillStyle = T.mute; ctx.fillText(`${m}×`, W - 22, y);
+  }
+  ctx.restore();
+}
+
+function drawBadge(t) {
+  const inK = outBack(seg(t, DRAW - 0.35, 0.5));
+  const outK = seg(t, OUT, 0.35);
+  if (inK <= 0 || outK >= 1) return;
+  const v = valueAt(t);
+  const shown = Math.max(1, Math.floor(v + 1e-6));
+  // pop on every new whole number, bigger pop on landing
+  const sinceStep = (() => { const k = v - Math.floor(v); return k; })();
+  const land = seg(t, LAND, 0.45);
+  const bump = 1 + 0.08 * Math.max(0, 1 - sinceStep * 5) * (shown < TO ? 1 : 0) + 0.22 * Math.sin(Math.PI * land);
+  const s = inK * (1 - outCubic(outK)) * bump;
+
+  const x = 56, y = 116;
+  ctx.save();
+  ctx.translate(x, y + 50); ctx.scale(s, s); ctx.translate(-x, -(y + 50));
+  const big = `${shown}×`;
+  ctx.font = '600 84px Poppins'; const bw = ctx.measureText(big).width;
+  ctx.font = '600 40px Poppins'; ctx.letterSpacing = '4px'; const lw = ctx.measureText(LABEL).width;
+  const w = 62 + bw + 24 + lw + 56, h = 128;
+  ctx.shadowColor = 'rgba(0,0,0,0.4)'; ctx.shadowBlur = 36; ctx.shadowOffsetY = 12;
+  ctx.fillStyle = T.pill; roundRect(x, y - 14, w, h, 30); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = shown >= TO ? T.line : T.grid + '0.18)'; ctx.lineWidth = 3; roundRect(x + 1.5, y - 12.5, w - 3, h - 3, 29); ctx.stroke();
+  // little arrow
+  const ax = x + 34, ay = y + 50;
+  ctx.strokeStyle = T.line; ctx.lineWidth = 7; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(ax - 4, ay + 16); ctx.lineTo(ax + 8, ay + 4); ctx.lineTo(ax + 16, ay + 10); ctx.lineTo(ax + 30, ay - 10); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(ax + 16, ay - 12); ctx.lineTo(ax + 31, ay - 11); ctx.lineTo(ax + 31, ay + 4); ctx.stroke();
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = T.line; ctx.font = '600 84px Poppins'; ctx.letterSpacing = '0px';
+  ctx.fillText(big, x + 62 + 22, y + 56);
+  ctx.fillStyle = T.fg; ctx.font = '600 40px Poppins'; ctx.letterSpacing = '4px';
+  ctx.fillText(LABEL, x + 62 + 22 + bw + 24, y + 54);
+  ctx.restore();
+}
+
+function drawStandIn() {
+  const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#5d7b78'); g.addColorStop(1, '#3d5452');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+function drawStandInPerson() {
+  ctx.fillStyle = '#d8a48f'; ctx.beginPath(); ctx.ellipse(490, 660, 320, 420, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1f2a3d'; ctx.beginPath(); ctx.moveTo(0, 1250); ctx.quadraticCurveTo(490, 1050, 1080, 1220);
+  ctx.lineTo(1080, 1920); ctx.lineTo(0, 1920); ctx.fill();
+}
+
+function renderAt(t) {
+  ctx.clearRect(0, 0, W, H);
+  if (BG) ctx.drawImage(BG, 0, 0, W, H); else drawStandIn();
+  drawGrid(t);                                    // behind the speaker
+  if (FG) ctx.drawImage(FG, 0, 0, W, H); else if (!BG) drawStandInPerson();
+  drawAxis(t);
+  drawCurve(t);                                   // in front, routed clear of the face
+  drawBadge(t);
+}
+
+window.renderAt = renderAt;
+window.ready = Promise.all(['600 84px Poppins', '400 28px JBMono'].map(f => document.fonts.load(f).catch(() => {})));
+if (!RENDER) {
+  window.ready.then(() => {
+    const t0 = performance.now();
+    const loop = now => { renderAt(((now - t0) / 1000) % (D + 0.5)); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  });
+}
+</script>
+</body>
+</html>
